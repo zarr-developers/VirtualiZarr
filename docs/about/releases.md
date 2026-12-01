@@ -26,6 +26,10 @@
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
   Closes [#1153](https://github.com/zarr-developers/VirtualiZarr/issues/1153).
   By [Raphael Fakhri](https://github.com/RaphaelFakhri).
+- `ZarrParser` and `ZippedZarrParser` now find the chunks of Zarr V3 arrays that use the `"v2"` chunk key
+  encoding, such as arrays migrated from V2 by zarr-python's `migrate_to_v3`. Their chunk keys were looked for
+  under a `c` prefix, so the manifest silently came back empty.
+  By [Robert Banick](https://github.com/rbanick).
 
 ### Documentation
 

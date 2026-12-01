@@ -11,7 +11,8 @@ from obstore.store import LocalStore
 from obstore.store import MemoryStore as ObsMemoryStore
 from packaging import version
 from zarr.api.asynchronous import open_array
-from zarr.storage import ObjectStore
+from zarr.metadata.migrate_v3 import migrate_to_v3, remove_metadata
+from zarr.storage import ObjectStore, StorePath
 
 from virtualizarr import open_virtual_dataset
 from virtualizarr.manifests import ManifestArray
@@ -857,3 +858,41 @@ def test_v3_dot_chunk_key_separator(tmp_path, local_registry, group_path):
         loadable_variables=["data"],
     ) as vds:
         np.testing.assert_array_equal(vds["data"].values, expected)
+
+
+@requires_v2_migration
+@pytest.mark.parametrize("separator", [".", "/"])
+def test_v3_array_with_v2_chunk_key_encoding(tmp_path, local_registry, separator):
+    """Zarr V3 arrays may use the "v2" chunk key encoding, giving un-prefixed chunk keys
+    like "data/0.0" (and "s/0" for a scalar), as written by zarr's ``migrate_to_v3``."""
+    store_path = tmp_path / "migrated.zarr"
+    group = zarr.create_group(str(store_path), zarr_format=2)
+    arr = group.create_array(
+        "data",
+        shape=(4, 6),
+        chunks=(2, 3),
+        dtype="float64",
+        chunk_key_encoding={"name": "v2", "separator": separator},
+        attributes={"_ARRAY_DIMENSIONS": ["x", "y"]},
+    )
+    expected = np.arange(24, dtype="float64").reshape(4, 6)
+    arr[:] = expected
+    scalar = group.create_array("s", shape=(), dtype="int8")
+    scalar[()] = 42
+    v3_store = zarr.storage.LocalStore(str(store_path))
+    migrate_to_v3(group, StorePath(v3_store))
+    asyncio.run(remove_metadata(v3_store, zarr_format=2))
+    assert (
+        zarr.open_group(str(store_path), zarr_format=3)["data"].metadata.zarr_format
+        == 3
+    )
+
+    manifeststore = ZarrParser()(url=f"file://{store_path}", registry=local_registry)
+    manifest = manifeststore._group.arrays["data"].manifest.dict()
+    assert set(manifest.keys()) == {"0.0", "0.1", "1.0", "1.1"}
+    assert manifest["0.1"]["path"].endswith(f"data/0{separator}1")
+    assert manifeststore._group.arrays["s"].manifest.dict()[""]["path"].endswith("s/0")
+
+    actual = zarr.open_group(manifeststore, mode="r", zarr_format=3)
+    np.testing.assert_array_equal(actual["data"][:], expected)
+    assert actual["s"][()] == 42

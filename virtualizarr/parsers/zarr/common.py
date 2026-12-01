@@ -52,24 +52,20 @@ def _run_async(coro: Coroutine[Any, Any, T]) -> T:
         return future.result()
 
 
+# Metadata keys of both formats, since a V3 store migrated from V2 may keep its V2 files.
+METADATA_KEY_NAMES = (".zarray", ".zattrs", ".zgroup", ".zmetadata", "zarr.json")
+
+
 class ZarrFormat(Enum):
     """
-    Encode all differences between on-disk Zarr formats here.
+    Encode the differences between the Zarr formats' chunk key layouts here.
 
-    Note that we still only need to support the zarr-python v3 API,
-    so this enum is only concerned with differences in the native format spec between versions.
+    A V3 array using the ``"v2"`` chunk key encoding (e.g. one migrated from V2 by
+    zarr-python's ``migrate_to_v3``) has the V2 layout, so its layout is ``V2``.
     """
 
     V2 = 2
     V3 = 3
-
-    @property
-    def metadata_key_names(self) -> tuple[str, ...]:
-        match self:
-            case ZarrFormat.V2:
-                return (".zarray", ".zattrs", ".zgroup", ".zmetadata")
-            case ZarrFormat.V3:
-                return ("zarr.json",)
 
     @property
     def scalar_chunk_key_name(self) -> str:
@@ -175,8 +171,8 @@ def parse_array_layout(
 
     Returns
     -------
-    Tuple of (normalized V3 metadata, on-disk zarr format, on-disk chunk key separator,
-    chunk grid shape).
+    Tuple of (normalized V3 metadata, on-disk chunk key layout, on-disk chunk key
+    separator, chunk grid shape).
     """
     metadata = metadata_as_v3(zarr_array.metadata)
 
@@ -186,14 +182,15 @@ def parse_array_layout(
             f"uses {type(metadata.chunk_grid).__name__}."
         )
 
-    # The on-disk format determines how chunks are stored (e.g. V2 has no c/ prefix),
-    # which differs from the always-V3 metadata we use internally.
-    on_disk_zarr_format = ZarrFormat(zarr_array.metadata.zarr_format)
-    on_disk_separator: ChunkKeySeparator = (
-        zarr_array.metadata.chunk_key_encoding.separator
-        if on_disk_zarr_format == ZarrFormat.V3
-        else cast(ArrayV2Metadata, zarr_array.metadata).dimension_separator
-    )
+    # The on-disk chunk key encoding determines how chunks are stored (e.g. V2 keys have
+    # no c/ prefix), which differs from the always-V3 metadata we use internally.
+    if isinstance(zarr_array.metadata, ArrayV2Metadata):
+        on_disk_zarr_format = ZarrFormat.V2
+        on_disk_separator: ChunkKeySeparator = zarr_array.metadata.dimension_separator
+    else:
+        encoding = zarr_array.metadata.chunk_key_encoding
+        on_disk_zarr_format = ZarrFormat.V2 if encoding.name == "v2" else ZarrFormat.V3
+        on_disk_separator = encoding.separator
 
     # For sharded arrays, chunk_grid.chunk_shape is the shard shape (not the inner
     # chunk shape, which lives inside the ShardingCodec config). So this grid describes
