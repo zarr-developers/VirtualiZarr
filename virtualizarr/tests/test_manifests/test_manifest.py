@@ -229,6 +229,16 @@ class TestProperties:
         assert manifest.ndim_chunk_grid == 3
         assert manifest.shape_chunk_grid == (1, 2, 2)
 
+    def test_nbytes_stored(self):
+        chunks = {
+            "0": {"path": "/foo.nc", "offset": 0, "length": 100},
+            # missing chunks contribute nothing, even if length is stale
+            "1": {"path": "", "offset": 0, "length": 4},
+            "2": {"path": "", "offset": 0, "length": 0, "data": b"abcd"},
+        }
+        manifest = ChunkManifest(entries=chunks)
+        assert manifest.nbytes_stored == 104
+
 
 class TestCreateFromArrays:
     def test_create_from_arrays(self):
