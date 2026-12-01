@@ -4,6 +4,11 @@
 
 ### New Features
 
+- `ManifestStore` now implements the `getsize` and `getsize_prefix` store API methods, reporting the
+  stored size of chunks and `zarr.json` metadata without reading any data. `ChunkManifest` gained an
+  `nbytes_stored` property summing the stored length of non-missing chunks. Part of
+  [#798](https://github.com/zarr-developers/VirtualiZarr/issues/798).
+  By [Angus Barlow](https://github.com/barlowa124).
 - `ManifestArray` can be transposed, with `.transpose()`, `.T`, `np.transpose` or `np.permute_dims`, so
   `vds.transpose(...)` works on virtual datasets. No data is read: the chunk manifest is reordered, and a `transpose`
   codec is added only when a chunk extends along axes whose order changes. An existing `transpose` codec, as on

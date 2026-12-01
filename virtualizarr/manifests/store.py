@@ -219,6 +219,34 @@ class ManifestStore(Store):
         )
         return prototype.buffer.from_bytes(bytes)  # type: ignore[arg-type]
 
+    async def getsize(self, key: str) -> int:
+        # docstring inherited
+        node, suffix = _get_deepest_group_or_array(self._group, key)
+        if suffix.endswith("zarr.json"):
+            return _metadata_nbytes(node)
+        if isinstance(node, ManifestGroup):
+            raise FileNotFoundError(key)
+        manifest = node.manifest
+
+        separator: Literal[".", "/"] = getattr(
+            node.metadata.chunk_key_encoding, "separator", "."
+        )
+        try:
+            chunk_indexes = parse_manifest_index(key, separator, expand_pattern=True)
+            entry = manifest.get_entry(chunk_indexes)
+        except (ValueError, IndexError):
+            raise FileNotFoundError(key) from None
+        if entry is None:
+            raise FileNotFoundError(key)
+        return entry["length"]
+
+    async def getsize_prefix(self, prefix: str) -> int:
+        # docstring inherited
+        node, suffix = _get_deepest_group_or_array(self._group, prefix)
+        if suffix:
+            return 0
+        return _stored_nbytes(node)
+
     async def get_partial_values(
         self,
         prototype: BufferPrototype,
@@ -426,6 +454,25 @@ def _warn_about_oversized_virtual_chunks(vds: "xr.Dataset") -> None:
             UserWarning,
             stacklevel=3,
         )
+
+
+def _metadata_nbytes(node: ManifestGroup | ManifestArray) -> int:
+    """Size in bytes of the zarr.json metadata document served for this node."""
+    return len(
+        node.metadata.to_buffer_dict(prototype=default_buffer_prototype())["zarr.json"]
+    )
+
+
+def _stored_nbytes(node: ManifestGroup | ManifestArray) -> int:
+    """Size in bytes of all values stored under this node, including zarr.json metadata."""
+    size = _metadata_nbytes(node)
+    if isinstance(node, ManifestArray):
+        return size + node.manifest.nbytes_stored
+    return (
+        size
+        + sum(_stored_nbytes(g) for g in node.groups.values())
+        + sum(_stored_nbytes(a) for a in node.arrays.values())
+    )
 
 
 def _transform_byte_range(
