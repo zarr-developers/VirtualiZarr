@@ -7,7 +7,9 @@ import xarray as xr
 import zarr
 from obstore.store import LocalStore
 from packaging import version
-from zarr.storage import ZipStore
+from zarr.metadata.migrate_v3 import migrate_to_v3
+from zarr.storage import LocalStore as ZarrLocalStore
+from zarr.storage import StorePath, ZipStore
 
 from virtualizarr import open_virtual_dataset, open_virtual_datatree
 from virtualizarr.manifests import ManifestArray
@@ -342,3 +344,30 @@ def test_falls_back_to_local_headers_when_offsets_disagree(tmp_path):
 
     # the fallback means it paid for the local headers, rather than being wrong
     assert counting.n_ranges > 3, counting.n_ranges
+
+
+@requires_v2_migration
+@pytest.mark.filterwarnings("ignore:Both zarr.json")
+def test_v3_array_with_v2_chunk_key_encoding(tmp_path, local_registry):
+    """A V3 array using the "v2" chunk key encoding, migrated by zarr's ``migrate_to_v3``
+    with its V2 files kept, has un-prefixed members like "data/0.0" next to "data/.zarray"."""
+    store_path = tmp_path / "migrated.zarr"
+    group = zarr.create_group(str(store_path), zarr_format=2)
+    arr = group.create_array("data", shape=(4, 6), chunks=(2, 3), dtype="float64")
+    arr.attrs["_ARRAY_DIMENSIONS"] = ["x", "y"]
+    expected = np.arange(24, dtype="float64").reshape(4, 6)
+    arr[:] = expected
+    migrate_to_v3(group, StorePath(ZarrLocalStore(str(store_path))))
+    zip_path = tmp_path / "migrated.zarr.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for path in sorted(store_path.rglob("*")):
+            if path.is_file():
+                zf.write(path, path.relative_to(store_path).as_posix())
+
+    manifeststore = ZippedZarrParser()(
+        url=f"file://{zip_path}", registry=local_registry
+    )
+    manifest = manifeststore._group.arrays["data"].manifest.dict()
+    assert set(manifest.keys()) == {"0.0", "0.1", "1.0", "1.1"}
+    actual = zarr.open_group(manifeststore, mode="r", zarr_format=3)
+    np.testing.assert_array_equal(actual["data"][:], expected)

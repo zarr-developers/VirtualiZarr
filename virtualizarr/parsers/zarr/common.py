@@ -189,7 +189,17 @@ def parse_array_layout(
         on_disk_separator: ChunkKeySeparator = zarr_array.metadata.dimension_separator
     else:
         encoding = zarr_array.metadata.chunk_key_encoding
-        on_disk_zarr_format = ZarrFormat.V2 if encoding.name == "v2" else ZarrFormat.V3
+        match encoding.name:
+            case "v2":
+                on_disk_zarr_format = ZarrFormat.V2
+            case "default":
+                on_disk_zarr_format = ZarrFormat.V3
+            case _:
+                # zarr-python allows registering custom encodings, whose keys we can't list
+                raise NotImplementedError(
+                    f"Array {zarr_array.path} uses the chunk key encoding "
+                    f"{encoding.name!r}; only 'default' and 'v2' are supported."
+                )
         on_disk_separator = encoding.separator
 
     # For sharded arrays, chunk_grid.chunk_shape is the shard shape (not the inner
