@@ -358,6 +358,7 @@ def test_v3_array_with_v2_chunk_key_encoding(tmp_path, local_registry):
     expected = np.arange(24, dtype="float64").reshape(4, 6)
     arr[:] = expected
     migrate_to_v3(group, StorePath(ZarrLocalStore(str(store_path))))
+    assert zarr.open_group(str(store_path))["data"].metadata.zarr_format == 3
     zip_path = tmp_path / "migrated.zarr.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
         for path in sorted(store_path.rglob("*")):

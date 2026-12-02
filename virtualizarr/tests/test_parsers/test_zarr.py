@@ -902,6 +902,8 @@ def test_v3_array_with_v2_chunk_key_encoding(
         zarr.consolidate_metadata(str(store_path), zarr_format=3)
     else:
         asyncio.run(remove_metadata(v3_store, zarr_format=2))
+    # zarr resolves the array as V3 even with V2 files present, so the V3 branch is tested
+    assert zarr.open_group(str(store_path))["data"].metadata.zarr_format == 3
 
     manifeststore = ZarrParser()(url=f"file://{store_path}", registry=local_registry)
     manifest = manifeststore._group.arrays["data"].manifest.dict()
