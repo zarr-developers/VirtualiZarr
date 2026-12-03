@@ -872,16 +872,18 @@ def test_v3_dot_chunk_key_separator(tmp_path, local_registry, group_path):
 @requires_v2_migration
 @pytest.mark.parametrize("separator", [".", "/"])
 @pytest.mark.parametrize("keep_v2_files", [False, True])
+@pytest.mark.parametrize("group_path", ["", "nested"], ids=["root", "in-group"])
 @pytest.mark.filterwarnings("ignore:Both zarr.json")
 def test_v3_array_with_v2_chunk_key_encoding(
-    tmp_path, local_registry, separator, keep_v2_files
+    tmp_path, local_registry, separator, keep_v2_files, group_path
 ):
     """Zarr V3 arrays may use the "v2" chunk key encoding, giving un-prefixed chunk keys
     like "data/0.0" (and "s/0" for a scalar), as written by zarr's ``migrate_to_v3``.
     A migration may keep the V2 files, whose names (".zarray") then sit among the chunk
     keys and look like two-dimensional ones."""
     store_path = tmp_path / "migrated.zarr"
-    group = zarr.create_group(str(store_path), zarr_format=2)
+    root = zarr.create_group(str(store_path), zarr_format=2)
+    group = root.create_group(group_path) if group_path else root
     arr = group.create_array(
         "data",
         shape=(4, 6),
@@ -895,17 +897,22 @@ def test_v3_array_with_v2_chunk_key_encoding(
     scalar = group.create_array("s", shape=(), dtype="int8")
     scalar[()] = 42
     v3_store = zarr.storage.LocalStore(str(store_path))
-    migrate_to_v3(group, StorePath(v3_store))
+    migrate_to_v3(root, StorePath(v3_store))
     if keep_v2_files:
         # Consolidated, as in-place migrations write it: listing the group instead trips
         # over ".zgroup" on local disk, where obstore reports "not a directory"
-        zarr.consolidate_metadata(str(store_path), zarr_format=3)
+        zarr.consolidate_metadata(str(store_path), path=group_path, zarr_format=3)
     else:
         asyncio.run(remove_metadata(v3_store, zarr_format=2))
     # zarr resolves the array as V3 even with V2 files present, so the V3 branch is tested
-    assert zarr.open_group(str(store_path))["data"].metadata.zarr_format == 3
+    assert (
+        zarr.open_group(str(store_path), path=group_path)["data"].metadata.zarr_format
+        == 3
+    )
 
-    manifeststore = ZarrParser()(url=f"file://{store_path}", registry=local_registry)
+    manifeststore = ZarrParser(group=group_path or None)(
+        url=f"file://{store_path}", registry=local_registry
+    )
     manifest = manifeststore._group.arrays["data"].manifest.dict()
     assert set(manifest.keys()) == {"0.0", "0.1", "1.0", "1.1"}
     assert manifest["0.1"]["path"].endswith(f"data/0{separator}1")
