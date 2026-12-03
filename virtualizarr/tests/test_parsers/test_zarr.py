@@ -915,8 +915,10 @@ def test_v3_array_with_v2_chunk_key_encoding(
     )
     manifest = manifeststore._group.arrays["data"].manifest.dict()
     assert set(manifest.keys()) == {"0.0", "0.1", "1.0", "1.1"}
-    assert manifest["0.1"]["path"].endswith(f"data/0{separator}1")
-    assert manifeststore._group.arrays["s"].manifest.dict()[""]["path"].endswith("s/0")
+    prefix = f"{group_path}/" if group_path else ""
+    assert manifest["0.1"]["path"].endswith(f"/{prefix}data/0{separator}1")
+    scalar_path = manifeststore._group.arrays["s"].manifest.dict()[""]["path"]
+    assert scalar_path.endswith(f"/{prefix}s/0")
 
     actual = zarr.open_group(manifeststore, mode="r", zarr_format=3)
     np.testing.assert_array_equal(actual["data"][:], expected)
