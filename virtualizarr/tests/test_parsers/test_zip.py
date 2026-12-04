@@ -350,7 +350,7 @@ def test_falls_back_to_local_headers_when_offsets_disagree(tmp_path):
 @pytest.mark.filterwarnings("ignore:Both zarr.json")
 def test_v3_array_with_v2_chunk_key_encoding(tmp_path, local_registry):
     """A V3 array using the "v2" chunk key encoding, migrated by zarr's ``migrate_to_v3``
-    with its V2 files kept, has un-prefixed members like "data/0.0" next to "data/.zarray"."""
+    with its V2 files kept, has un-prefixed members like "data/0.0" next to "data/.zarray". Regression test for #1175."""
     store_path = tmp_path / "migrated.zarr"
     group = zarr.create_group(str(store_path), zarr_format=2)
     arr = group.create_array("data", shape=(4, 6), chunks=(2, 3), dtype="float64")

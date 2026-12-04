@@ -880,7 +880,7 @@ def test_v3_array_with_v2_chunk_key_encoding(
     """Zarr V3 arrays may use the "v2" chunk key encoding, giving un-prefixed chunk keys
     like "data/0.0" (and "s/0" for a scalar), as written by zarr's ``migrate_to_v3``.
     A migration may keep the V2 files, whose names (".zarray") then sit among the chunk
-    keys and look like two-dimensional ones."""
+    keys and look like two-dimensional ones. Regression test for #1175."""
     store_path = tmp_path / "migrated.zarr"
     root = zarr.create_group(str(store_path), zarr_format=2)
     group = root.create_group(group_path) if group_path else root
