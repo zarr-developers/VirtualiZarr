@@ -449,6 +449,17 @@ class ChunkManifest:
             + inlined_bytes
         )
 
+    @property
+    def nbytes_stored(self) -> int:
+        """
+        Total size in bytes of the chunk data stored for this manifest.
+
+        Sums the stored length of every non-missing chunk, including inlined
+        chunks. Unlike `nbytes`, which measures the in-memory references, this
+        approximates the on-disk (e.g. compressed) size of the data.
+        """
+        return int(self._lengths[self._paths != MISSING_CHUNK_PATH].sum())
+
     def __getitem__(self, key: ChunkKey) -> ChunkEntry:
         indices = parse_manifest_index(key)
         if indices in self._inlined:

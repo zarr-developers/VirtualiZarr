@@ -291,6 +291,79 @@ class TestManifestStore:
         assert store.nbytes_virtual == store.to_virtual_dataset().vz.nbytes
 
     @pytest.mark.asyncio
+    async def test_getsize(self, local_store, local_store_with_inlined):
+        assert await local_store.getsize("foo/c.0.0") == 4
+        assert await local_store.getsize("foo/c.1.1") == 4
+        assert await local_store.getsize("scalar/c") == 1
+        # inlined chunks report the length of their stored data
+        assert await local_store_with_inlined.getsize("foo/c.0.0") == 4
+        assert await local_store_with_inlined.getsize("foo/c.0.1") == 4
+
+    @pytest.mark.asyncio
+    async def test_getsize_metadata(self, local_store):
+        buf = await local_store.get(
+            "foo/zarr.json", prototype=default_buffer_prototype()
+        )
+        assert await local_store.getsize("foo/zarr.json") == len(buf.to_bytes())
+        buf = await local_store.get("zarr.json", prototype=default_buffer_prototype())
+        assert await local_store.getsize("zarr.json") == len(buf.to_bytes())
+
+    @pytest.mark.asyncio
+    async def test_getsize_missing_chunk(self, empty_memory_store):
+        with pytest.raises(FileNotFoundError):
+            await empty_memory_store.getsize("foo/c.0.0")
+
+    @pytest.mark.asyncio
+    async def test_getsize_nonexistent_keys(self, local_store):
+        for key in [
+            "foo",
+            "subgroup",
+            "subgroup/foo",
+            "nonexistent",
+            "foo/bar",
+            "foo/c.9.9",
+        ]:
+            with pytest.raises(FileNotFoundError):
+                await local_store.getsize(key)
+
+    @pytest.mark.asyncio
+    async def test_getsize_prefix(self, local_store):
+        # foo and bar hold 4 chunks of 4 bytes each, scalar a single 1-byte chunk
+        foo_meta = await local_store.getsize("foo/zarr.json")
+        assert await local_store.getsize_prefix("foo") == foo_meta + 16
+        assert await local_store.getsize_prefix("foo/") == foo_meta + 16
+        assert await local_store.getsize_prefix("subgroup") == (
+            await local_store.getsize("subgroup/zarr.json")
+        ) + await local_store.getsize_prefix("subgroup/foo")
+        assert await local_store.getsize_prefix("") == (
+            await local_store.getsize("zarr.json")
+            + await local_store.getsize_prefix("foo")
+            + await local_store.getsize_prefix("bar")
+            + await local_store.getsize_prefix("scalar")
+            + await local_store.getsize_prefix("subgroup")
+        )
+
+    @pytest.mark.asyncio
+    async def test_getsize_prefix_non_node(self, local_store):
+        assert await local_store.getsize_prefix("foo/c") == 0
+        assert await local_store.getsize_prefix("nonexistent") == 0
+
+    @pytest.mark.asyncio
+    async def test_getsize_prefix_missing_chunks(self, empty_memory_store):
+        # the only chunk is missing, so only the metadata counts
+        assert await empty_memory_store.getsize_prefix("foo") == (
+            await empty_memory_store.getsize("foo/zarr.json")
+        )
+
+    @pytest.mark.asyncio
+    async def test_getsize_prefix_inlined(self, local_store_with_inlined):
+        # 3 virtual chunks of 4 bytes + 1 inlined chunk of 4 bytes
+        assert (
+            await local_store_with_inlined.getsize_prefix("foo")
+            == (await local_store_with_inlined.getsize("foo/zarr.json")) + 16
+        )
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "manifest_store",
         ["empty_memory_store"],
