@@ -19,6 +19,7 @@ from virtualizarr.manifests import (
     ManifestStore,
 )
 from virtualizarr.manifests.indexing import SubChunkIndexingError
+from virtualizarr.manifests.utils import create_v3_array_metadata
 
 
 class TestInit:
@@ -1809,3 +1810,91 @@ class TestTranspose:
         )
         with pytest.raises(NotImplementedError, match="sharded"):
             marr.transpose()
+
+
+class TestDimensionNamesOnAxisAddingOps:
+    """Regression tests for https://github.com/zarr-developers/VirtualiZarr/issues/1157."""
+
+    @staticmethod
+    def _make_1d(dimension_names=("x",)):
+        meta = create_v3_array_metadata(
+            shape=(4,),
+            data_type=np.dtype("int64"),
+            chunk_shape=(2,),
+            dimension_names=dimension_names,
+        )
+        manifest = ChunkManifest(
+            {
+                "0": {"path": "s3://b/a", "offset": 0, "length": 16},
+                "1": {"path": "s3://b/a", "offset": 16, "length": 16},
+            }
+        )
+        return ManifestArray(metadata=meta, chunkmanifest=manifest)
+
+    @pytest.mark.parametrize(
+        "axis, expected_shape, expected_dim_names",
+        [
+            (0, (2, 4), (None, "x")),
+            (1, (4, 2), ("x", None)),
+        ],
+    )
+    def test_stack_with_dimension_names(self, axis, expected_shape, expected_dim_names):
+        ma = self._make_1d(("x",))
+        stacked = np.stack([ma, ma], axis=axis)
+        assert stacked.shape == expected_shape
+        assert stacked.metadata.dimension_names == expected_dim_names
+
+    @pytest.mark.parametrize(
+        "axis, expected_shape, expected_dim_names",
+        [
+            (0, (1, 4), (None, "x")),
+            (1, (4, 1), ("x", None)),
+        ],
+    )
+    def test_expand_dims_with_dimension_names(
+        self, axis, expected_shape, expected_dim_names
+    ):
+        ma = self._make_1d(("x",))
+        expanded = np.expand_dims(ma, axis=axis)
+        assert expanded.shape == expected_shape
+        assert expanded.metadata.dimension_names == expected_dim_names
+
+    def test_newaxis_indexing_with_dimension_names(self):
+        ma = self._make_1d(("x",))
+        assert ma[None, :].metadata.dimension_names == (None, "x")
+        assert ma[:, None].metadata.dimension_names == ("x", None)
+
+    def test_broadcast_to_with_dimension_names(self):
+        ma = self._make_1d(("x",))
+        b1 = np.broadcast_to(ma, (3, 4))
+        assert b1.shape == (3, 4)
+        assert b1.metadata.dimension_names == (None, "x")
+
+        b2 = np.broadcast_to(ma, (2, 3, 4))
+        assert b2.shape == (2, 3, 4)
+        assert b2.metadata.dimension_names == (None, None, "x")
+
+        # Broadcasting without adding axes preserves existing dimension_names
+        meta_2d = create_v3_array_metadata(
+            shape=(1, 4),
+            data_type=np.dtype("int64"),
+            chunk_shape=(1, 2),
+            dimension_names=("y", "x"),
+        )
+        ma_2d = ManifestArray(
+            metadata=meta_2d,
+            chunkmanifest=ChunkManifest(
+                {
+                    "0.0": {"path": "s3://b/a", "offset": 0, "length": 16},
+                    "0.1": {"path": "s3://b/a", "offset": 16, "length": 16},
+                }
+            ),
+        )
+        b_same = np.broadcast_to(ma_2d, (3, 4))
+        assert b_same.metadata.dimension_names == ("y", "x")
+
+    def test_ops_preserve_none_dimension_names(self):
+        ma = self._make_1d(None)
+        assert np.stack([ma, ma], axis=0).metadata.dimension_names is None
+        assert np.expand_dims(ma, axis=0).metadata.dimension_names is None
+        assert np.broadcast_to(ma, (3, 4)).metadata.dimension_names is None

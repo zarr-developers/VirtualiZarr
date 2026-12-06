@@ -205,8 +205,20 @@ def stack(
     new_chunks = list(old_chunks)
     new_chunks.insert(axis, 1)
 
+    old_dimension_names = first_arr.metadata.dimension_names
+    new_dimension_names: Any
+    if old_dimension_names is None:
+        new_dimension_names = "default"
+    else:
+        dim_names_list: list[str | None] = list(old_dimension_names)
+        dim_names_list.insert(axis, None)
+        new_dimension_names = tuple(dim_names_list)
+
     new_metadata = copy_and_replace_metadata(
-        old_metadata=first_arr.metadata, new_shape=new_shape, new_chunks=new_chunks
+        old_metadata=first_arr.metadata,
+        new_shape=new_shape,
+        new_chunks=new_chunks,
+        new_dimension_names=new_dimension_names,
     )
 
     return ManifestArray(chunkmanifest=stacked_manifest, metadata=new_metadata)
@@ -336,10 +348,19 @@ def broadcast_to(x: "ManifestArray", /, shape: tuple[int, ...]) -> "ManifestArra
     # do broadcasting of entries in manifest
     broadcasted_manifest = _broadcast_manifest(x.manifest, shape=new_chunk_grid_shape)
 
+    old_dimension_names = x.metadata.dimension_names
+    new_dimension_names: Any
+    if old_dimension_names is None:
+        new_dimension_names = "default"
+    else:
+        n_prepended = len(new_shape) - x.ndim
+        new_dimension_names = (None,) * n_prepended + tuple(old_dimension_names)
+
     new_metadata = copy_and_replace_metadata(
         old_metadata=x.metadata,
         new_shape=list(new_shape),
         new_chunks=list(new_chunk_shape),
+        new_dimension_names=new_dimension_names,
     )
 
     return ManifestArray(chunkmanifest=broadcasted_manifest, metadata=new_metadata)
