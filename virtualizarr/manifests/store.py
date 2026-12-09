@@ -78,7 +78,7 @@ def _get_deepest_group_or_array(
     if var in node.groups:
         return _get_deepest_group_or_array(node.groups[var], suffix)
     # Can't traverse deeper - return last node and remainder
-    return node, suffix or var
+    return node, key
 
 
 class ManifestStore(Store):
@@ -148,18 +148,22 @@ class ManifestStore(Store):
     ) -> Buffer | None:
         # docstring inherited
         node, suffix = _get_deepest_group_or_array(self._group, key)
-        if suffix.endswith("zarr.json"):
-            # Return metadata
+        if suffix == "zarr.json":
             return node.metadata.to_buffer_dict(prototype=default_buffer_prototype())[
                 "zarr.json"
             ]
-        elif suffix.endswith((".zattrs", ".zgroup", ".zarray", ".zmetadata")):
-            # Zarr-Python expects store classes to return None when metadata JSONs are not found.
-            # Zarr-Python uses this behavior to distinguish between V2/V3 and consolidated/unconsolidated stores.
+        elif suffix.endswith(
+            ("zarr.json", ".zattrs", ".zgroup", ".zarray", ".zmetadata")
+        ):
+            # Zarr-Python expects store classes to return None when metadata JSONs are not found,
+            # including for a missing child of an array. Zarr-Python uses this behavior to distinguish between V2/V3 and consolidated/unconsolidated stores.
             # This upstream behavior will hopefully change in the future to be more Zarr-hierarchy aware, in
             # which case this may need refactoring.
             return None
         if isinstance(node, ManifestGroup):
+            if suffix != "":
+                # missing child of this group
+                return None
             raise ValueError(
                 "Key requested is a group but the key does not end in `zarr.json`"
             )
@@ -169,6 +173,9 @@ class ManifestStore(Store):
             node.metadata.chunk_key_encoding, "separator", "."
         )
         chunk_indexes = parse_manifest_index(key, separator, expand_pattern=True)
+        if node.metadata.encode_chunk_key(chunk_indexes) != suffix:
+            # missing child of this array, e.g. "foo/missing/c.0.0"
+            return None
 
         # Check for inlined (in-memory) chunks first
         if chunk_indexes in manifest._inlined:

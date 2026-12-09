@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import obstore as obs
 import pytest
+import zarr
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import MemoryStore
 from zarr.abc.store import (
@@ -17,6 +18,7 @@ from zarr.abc.store import (
 )
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.sync import _collect_aiterator
+from zarr.errors import ArrayNotFoundError, GroupNotFoundError
 
 from virtualizarr.manifests import (
     ChunkManifest,
@@ -309,6 +311,35 @@ class TestManifestStore:
         store = request.getfixturevalue(manifest_store)
         with pytest.raises(ValueError, match=r"Key requested is a group"):
             await store.get("subgroup", prototype=default_buffer_prototype())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "missing",
+            "missing/zarr.json",
+            "subgroup/missing/zarr.json",
+            "foo/missing/zarr.json",
+            "missing/c.0.0",
+        ],
+    )
+    async def test_get_missing_key(self, empty_memory_store, key):
+        observed = await empty_memory_store.get(
+            key, prototype=default_buffer_prototype()
+        )
+        assert observed is None
+
+    @pytest.mark.asyncio
+    async def test_get_chunk_below_array(self, local_store):
+        prototype = default_buffer_prototype()
+        assert await local_store.get("foo/c.0.0", prototype=prototype) is not None
+        assert await local_store.get("foo/missing/c.0.0", prototype=prototype) is None
+
+    def test_open_missing_node(self, empty_memory_store):
+        with pytest.raises(GroupNotFoundError):
+            zarr.open_group(empty_memory_store, path="missing", mode="r")
+        with pytest.raises(ArrayNotFoundError):
+            zarr.open_array(empty_memory_store, path="foo/missing", mode="r")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
