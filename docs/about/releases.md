@@ -26,6 +26,11 @@
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
   Closes [#1153](https://github.com/zarr-developers/VirtualiZarr/issues/1153).
   By [Raphael Fakhri](https://github.com/RaphaelFakhri).
+- Writing a `ZarrParser` dataset to Icechunk with `mode="a"` onto existing arrays no longer fails on
+  `chunk_key_encoding`.
+  Closes [#1183](https://github.com/zarr-developers/VirtualiZarr/issues/1183),
+  fixed in [#1185](https://github.com/zarr-developers/VirtualiZarr/pull/1185).
+  By [Selman Özleyen](https://github.com/selmanozleyen).
 
 ### Documentation
 
