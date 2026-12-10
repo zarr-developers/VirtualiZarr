@@ -18,8 +18,12 @@ from typing import (
     Union,
 )
 
+from numcodecs import get_codec
+from numcodecs.abc import Codec as Numcodec
+from numcodecs.errors import UnknownCodecError
 from zarr.abc.codec import ArrayBytesCodec
-from zarr.codecs import VLenUTF8Codec
+from zarr.abc.codec import Codec as ZarrCodec
+from zarr.codecs import BytesCodec
 from zarr.core.metadata import ArrayV2Metadata, ArrayV3Metadata
 from zarr.dtype import data_type_registry
 
@@ -111,6 +115,26 @@ def _codec_endian(codec: ArrayBytesCodec) -> str | None:
     return endian if isinstance(endian, str) else endian.value
 
 
+def _to_numcodec(codec: ZarrCodec) -> Numcodec:
+    """The numcodecs codec equivalent to a Zarr v3 codec, for use in v2 metadata.
+
+    Raises
+    ------
+    ValueError
+        If numcodecs has no codec with the id that ``codec`` translates to.
+    """
+    config = zarr_codec_config_to_v2(get_codec_config(codec))
+    try:
+        return get_codec(config)
+    except UnknownCodecError as e:
+        raise ValueError(
+            f"Cannot express the codec {codec!r} in Zarr format 2 metadata, as numcodecs "
+            f"has no codec with id {config['id']!r}. To keep it, write Zarr format 3 "
+            "metadata instead, e.g. with `to_kerchunk(..., zarr_format=3)`, or register "
+            "a numcodecs codec with that id."
+        ) from e
+
+
 def convert_v3_to_v2_metadata(
     v3_metadata: ArrayV3Metadata, fill_value: Any = None
 ) -> ArrayV2Metadata:
@@ -128,18 +152,22 @@ def convert_v3_to_v2_metadata(
     -------
     ArrayV2Metadata
         The metadata object in v2 format.
+
+    Raises
+    ------
+    ValueError
+        If a codec has no numcodecs equivalent, so cannot be expressed in v2 metadata.
     """
 
-    # TODO: Check that all ArrayBytesCodecs should in fact be excluded for V2 metadata storage.
+    # Zarr v2 has no array-bytes codec, as the dtype does the bytes codec's job (byte
+    # order included, see below). Every other codec, including any other array-bytes
+    # codec (such as a variable-length string array's object codec, or a custom
+    # decoder), becomes a filter, kept in pipeline order so chunks decode the same way.
     v2_codecs = [
-        zarr_codec_config_to_v2(get_codec_config(codec))
+        _to_numcodec(codec)
         for codec in v3_metadata.codecs
-        if not isinstance(codec, ArrayBytesCodec)
+        if not isinstance(codec, BytesCodec)
     ]
-    # Zarr v2 has no array-bytes codec. A variable-length string array instead
-    # names its object codec as the first filter, without which it can't be read.
-    if any(isinstance(codec, VLenUTF8Codec) for codec in v3_metadata.codecs):
-        v2_codecs.insert(0, {"id": "vlen-utf8"})
     # TODO: Remove convert_v3_to_v2_metadata and always encode V3 metadata.
     # This logic is based on the (default) Bytes codec's endian property,
     # but other codec pipelines could store endianness elsewhere.
