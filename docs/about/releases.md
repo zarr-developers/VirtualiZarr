@@ -16,6 +16,9 @@
 
 ### Bug fixes
 
+- `np.stack` and `np.expand_dims` now interpret negative axes relative to the output rank
+  of a `ManifestArray`. For example, `axis=-1` inserts the new dimension at the end.
+  By [Chorispora](https://github.com/Chorispora).
 - Variables passed as `loadable_variables` are no longer read in full while building the virtual dataset.
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
