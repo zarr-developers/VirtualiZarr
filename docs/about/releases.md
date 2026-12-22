@@ -16,6 +16,9 @@
 
 ### Bug fixes
 
+- Passing `loadable_variables=[]` no longer reads any chunks. Previously the dimension coordinates were still read and
+  decoded, and then thrown away.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Variables passed as `loadable_variables` are no longer read in full while building the virtual dataset.
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
