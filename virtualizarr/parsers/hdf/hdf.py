@@ -471,6 +471,8 @@ class HDFParser:
         Off by default, while the convention is settled; a dataset of object
         references then raises ``NotImplementedError``, and links are copied.
 
+    Notes
+    -----
     A ``_FillValue`` attribute that holds several values, which CF does not allow,
     is written as ``missing_value``, which may hold a vector, so the values are
     still masked on read.
