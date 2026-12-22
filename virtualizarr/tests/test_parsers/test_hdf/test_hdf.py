@@ -13,9 +13,14 @@ from virtualizarr.parsers import HDFParser
 from virtualizarr.parsers.hdf.hdf import LINKS_REFERENCES_CONVENTION, REF_CONVENTION
 from virtualizarr.tests import (
     requires_hdf5plugin,
+    requires_icechunk,
     requires_imagecodecs,
 )
-from virtualizarr.tests.utils import manifest_store_from_hdf_url, open_hdf5
+from virtualizarr.tests.utils import (
+    PYTEST_TMP_DIRECTORY_URL_PREFIX,
+    manifest_store_from_hdf_url,
+    open_hdf5,
+)
 
 
 @requires_hdf5plugin
@@ -174,6 +179,97 @@ class TestDatasetToManifestArray:
             values = ds["data"].to_numpy()
             assert np.isnan(values[0]).all()
             np.testing.assert_array_equal(values[1], np.array([1, 2]))
+
+    @requires_icechunk
+    @pytest.mark.parametrize(
+        ("existing_missing_value", "expected_missing_value", "expected_values"),
+        [
+            (
+                254,
+                [254, 249, 255],
+                [[np.nan, np.nan], [1, 2], [250, np.nan], [4, 5]],
+            ),
+            (
+                [249, 250],
+                [249, 250, 255],
+                [[np.nan, np.nan], [1, 2], [np.nan, 254], [4, 5]],
+            ),
+        ],
+        ids=["scalar", "vector"],
+    )
+    def test_vector_fill_value_merges_with_existing_missing_value(
+        self,
+        tmp_path,
+        existing_missing_value,
+        expected_missing_value,
+        expected_values,
+    ):
+        import icechunk
+
+        filepath = tmp_path / "vector_fill_value_existing_missing.h5"
+        raw_values = np.array([[249, 255], [1, 2], [250, 254], [4, 5]], dtype="uint8")
+        with open_hdf5(filepath, "w") as f:
+            data = f.create_dataset("data", data=raw_values, chunks=(2, 2))
+            data.attrs["_FillValue"] = np.array([249, 255], dtype="uint8")
+            if isinstance(existing_missing_value, list):
+                data.attrs["missing_value"] = np.array(
+                    existing_missing_value, dtype="uint8"
+                )
+            else:
+                data.attrs["missing_value"] = np.uint8(existing_missing_value)
+            data.attrs["units"] = "K"
+            data.attrs["long_name"] = "quality"
+
+        manifest_store = manifest_store_from_hdf_url(f"file://{filepath}")
+        metadata = manifest_store._group.arrays["data"].metadata
+        assert "_FillValue" not in metadata.attributes
+        assert metadata.attributes == {
+            "missing_value": expected_missing_value,
+            "units": "K",
+            "long_name": "quality",
+        }
+
+        config = icechunk.RepositoryConfig.default()
+        container = icechunk.VirtualChunkContainer(
+            url_prefix=PYTEST_TMP_DIRECTORY_URL_PREFIX,
+            store=icechunk.local_filesystem_store(PYTEST_TMP_DIRECTORY_URL_PREFIX),
+        )
+        config.set_virtual_chunk_container(container)
+        repo = icechunk.Repository.create(
+            storage=icechunk.Storage.new_in_memory(),
+            config=config,
+            authorize_virtual_chunk_access={
+                PYTEST_TMP_DIRECTORY_URL_PREFIX: (
+                    icechunk.credentials.LocalFileSystemAccess
+                )
+            },
+        )
+        session = repo.writable_session("main")
+        manifest_store.to_virtual_dataset().vz.to_icechunk(session.store)
+        session.commit("write vector fill value")
+
+        with xr.open_zarr(
+            repo.readonly_session("main").store,
+            zarr_format=3,
+            consolidated=False,
+        ).load() as ds:
+            np.testing.assert_array_equal(
+                ds["data"].to_numpy(), np.array(expected_values, dtype="float32")
+            )
+            assert ds["data"].attrs == {"units": "K", "long_name": "quality"}
+
+        with xr.open_zarr(
+            repo.readonly_session("main").store,
+            zarr_format=3,
+            consolidated=False,
+            decode_cf=False,
+        ) as ds:
+            np.testing.assert_array_equal(ds["data"].to_numpy(), raw_values)
+            assert ds["data"].attrs == {
+                "missing_value": expected_missing_value,
+                "units": "K",
+                "long_name": "quality",
+            }
 
     def test_string_dtype_fill_value(self, string_dtype_hdf5_url):
         manifest_store = manifest_store_from_hdf_url(string_dtype_hdf5_url)
