@@ -932,6 +932,36 @@ class TestRegion:
                 ds["foo"] != 0,
             )
 
+    def test_write_region_preserves_existing_group_attrs(
+        self,
+        icechunk_repo: "Repository",
+        combined_synthetic_vds,
+    ):
+        vds, arr, vds_grid, combined_empty_vds = combined_synthetic_vds
+
+        target = combined_empty_vds.assign_attrs(
+            title="target template", target_only="yes"
+        )
+        init_session = icechunk_repo.writable_session("main")
+        target.vz.to_icechunk(init_session.store)
+        init_session.commit("init template")
+
+        source = vds_grid[1][1].assign_attrs(title="source", source_only="yes")
+        write_session = icechunk_repo.writable_session("main")
+        source.vz.to_icechunk(write_session.store, region="auto")
+        write_session.commit("write region")
+
+        with xr.open_zarr(
+            icechunk_repo.readonly_session("main").store,
+            consolidated=False,
+            zarr_format=3,
+        ) as ds:
+            assert ds.attrs == {"title": "target template", "target_only": "yes"}
+            np.testing.assert_array_equal(
+                ds["foo"].isel(y=slice(1, 2), x=slice(6, 12)).to_numpy(), arr
+            )
+            assert (ds["foo"].isel(y=slice(0, 1), x=slice(0, 6)) == 0).all()
+
     def test_write_region_explicit_auto(
         self,
         initialized_repo: "Repository",

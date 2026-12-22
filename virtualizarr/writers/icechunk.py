@@ -399,9 +399,13 @@ def write_virtual_dataset_to_icechunk_group(
             last_updated_at=last_updated_at,
         )
 
-    # finish by writing group-level attributes
-    # note: group attributes must be set after writing individual variables else it gets overwritten
-    update_attributes(group, vds.attrs, coords=vds.coords)
+    # A region write opens an existing group, so preserve that group's existing
+    # attributes instead of overwriting them with the incoming slice's attrs
+    # (matching xarray's Dataset.to_zarr(region=...) behaviour).
+    if region is None:
+        # finish by writing group-level attributes
+        # note: group attributes must be set after writing individual variables else it gets overwritten
+        update_attributes(group, vds.attrs, coords=vds.coords)
 
 
 def update_attributes(
