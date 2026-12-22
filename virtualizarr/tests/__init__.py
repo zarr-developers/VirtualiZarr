@@ -42,5 +42,6 @@ has_dask, requires_dask = _importorskip("dask")
 has_obstore, requires_obstore = _importorskip("obstore")
 has_tiff, requires_tiff = _importorskip("virtual_tiff")
 has_arro3, requires_arro3 = _importorskip("arro3.core")
+has_arro3_io, requires_arro3_io = _importorskip("arro3.io")
 # The GribberishParser is new in gribberish 1.0.0.
 has_grib, requires_grib = _importorskip("gribberish", minversion="1.0.0")

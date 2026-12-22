@@ -70,10 +70,7 @@ grib = [
 ]
 
 # parsers which use kerchunk or related dependencies
-kerchunk_parquet = [
-   "virtualizarr[remote]",
-   "fastparquet",
-]
+kerchunk_parquet = ["arro3-io"]
 hdf4 = [
     "virtualizarr[remote]",
     "kerchunk>=0.2.8",

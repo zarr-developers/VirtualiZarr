@@ -14,12 +14,22 @@
 
 ### Breaking changes
 
+- `KerchunkParquetParser` no longer accepts `reader_options`. It now reads the references through the
+  `ObjectStoreRegistry` it is given, as `KerchunkJSONParser` does, so register a store that covers the references as well
+  as the data they point to. The `kerchunk_parquet` extra now only adds `arro3-io`, instead of `fastparquet` and
+  `virtualizarr[remote]`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+
 ### Bug fixes
 
 - Variables passed as `loadable_variables` are no longer read in full while building the virtual dataset.
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
   fixed in [#1151](https://github.com/zarr-developers/VirtualiZarr/pull/1151).
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `KerchunkParquetParser` now raises a `ValueError` if one of the Parquet files is damaged. Previously the chunks listed in
+  that file were silently treated as missing. References with missing chunks can now also be opened when both pandas 3 and
+  `pyarrow` are installed.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Slicing an uncompressed virtual array within a single chunk now trims inlined chunks to the selected
   rows, as it already did for virtual chunk references. Previously the inlined chunk kept all of its
