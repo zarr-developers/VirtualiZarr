@@ -21,10 +21,11 @@ from obstore.store import LocalStore
 from gribberish.virtualizarr import GribberishParser
 from virtualizarr import open_virtual_dataset
 
-registry = ObjectStoreRegistry({"file://": LocalStore()})
+directory = "/path/to"
+registry = ObjectStoreRegistry({f"file://{directory}": LocalStore(prefix=directory)})
 parser = GribberishParser()
 vds = open_virtual_dataset(
-    url="file:///path/to/file.grib2", parser=parser, registry=registry
+    url=f"file://{directory}/file.grib2", parser=parser, registry=registry
 )
 ```
 
