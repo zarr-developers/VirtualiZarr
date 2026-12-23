@@ -1,6 +1,8 @@
 # Release notes
 
-## v2.8.1 (unreleased)
+## v2.9.0 (23rd December 2026)
+
+VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itself, and Kerchunk Parquet references are read and written with `arro3-io`. As a result, `HDF4Parser` and `KerchunkParquetParser` no longer accept `reader_options`, and the `hdf4` extra is removed. `HDF4Parser` also returns the right values for floating-point arrays, which used to be silently wrong. Virtual datasets can now be transposed, and uncompressed ones can be sliced within a chunk in more cases. Several parsers now raise an error for malformed files, instead of hanging or returning wrong values. The minimum versions of Zarr-Python and numcodecs are now 3.5.0 and 0.18.0.
 
 ### New Features
 
@@ -124,6 +126,8 @@
   `LocalStore(prefix=...)`. The "Local" tab of the [usage guide](../how_to/usage.md) also now defines the variables that
   the next example needs.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- The README and the documentation homepage now link to Tom's talk at the 2026 ESIP meeting.
+  ([#1136](https://github.com/zarr-developers/VirtualiZarr/pull/1136)) By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Internal changes
 
@@ -142,6 +146,10 @@
 - Neither the tests nor the library itself need `kerchunk` any more. Roundtrip tests now read data back through a
   `ManifestStore`.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- Pinned `python-dateutil` below version 3 in the pixi environments, because `botocore` doesn't support version 3.
+  ([#1146](https://github.com/zarr-developers/VirtualiZarr/pull/1146)) By [Ben Dichter](https://github.com/bendichter).
+- Ruff now targets Python 3.12, the oldest version that VirtualiZarr supports.
+  ([#1162](https://github.com/zarr-developers/VirtualiZarr/pull/1162)) By [Francesco Pezzella](https://github.com/FrancescoPezzella).
 
 ## v2.8.0 (14th October 2026)
 
