@@ -213,7 +213,7 @@ def zarr_store_scalar():
 
 
 # Common codec configurations
-DELTA_CODEC = {"name": "numcodecs.delta", "configuration": {"dtype": "<i8"}}
+DELTA_CODEC = {"name": "numcodecs.delta", "configuration": {"dtype": "<i4"}}
 ARRAYBYTES_CODEC = {"name": "bytes", "configuration": {"endian": "little"}}
 BLOSC_CODEC = {
     "name": "blosc",

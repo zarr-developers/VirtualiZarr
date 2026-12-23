@@ -65,6 +65,9 @@
 
 ### Internal changes
 
+- Fixed a test that failed with zarr 3.5.0. It used a Delta filter for 64-bit integers on an array of 32-bit integers,
+  which zarr now refuses to write.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Added a roundtrip test that reads kerchunk references with fsspec, as kerchunk's xarray engine does, rather than with
   our own parsers.
   By [Tom Nicholas](https://github.com/TomNicholas).
