@@ -1,11 +1,16 @@
 import base64
+import io
 import json
+import shutil
+from collections import defaultdict
 from dataclasses import replace
-from typing import Any, Literal, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import ujson
 from numcodecs.abc import Codec
+from obstore.store import LocalStore, ObjectStore, from_url
 from xarray import Dataset, Variable
 from xarray.backends.zarr import FillValueCoder, encode_zarr_variable
 from xarray.coding.times import CFDatetimeCoder
@@ -20,7 +25,14 @@ from virtualizarr.manifests import ManifestArray
 from virtualizarr.manifests.manifest import join
 from virtualizarr.manifests.utils import create_v3_array_metadata
 from virtualizarr.types.kerchunk import KerchunkArrRefs, KerchunkStoreRefs
-from virtualizarr.utils import convert_v3_to_v2_metadata
+from virtualizarr.utils import (
+    convert_v3_to_v2_metadata,
+    determine_chunk_grid_shape,
+    soft_import,
+)
+
+if TYPE_CHECKING:
+    from arro3.core import Table
 
 
 class NumpyEncoder(json.JSONEncoder):
@@ -140,6 +152,124 @@ def dataset_to_kerchunk_refs(
     }
 
     return cast(KerchunkStoreRefs, ds_refs)
+
+
+def kerchunk_refs_to_parquet(
+    refs: KerchunkStoreRefs,
+    url: str,
+    record_size: int = 100_000,
+    categorical_threshold: int = 10,
+) -> None:
+    """
+    Write the references created by ``dataset_to_kerchunk_refs`` to a directory of parquet files.
+
+    Each array has one row for every chunk in its chunk grid, divided between files of
+    ``record_size`` rows. See https://fsspec.github.io/kerchunk/spec.html#parquet-references
+
+    Parameters
+    ----------
+    refs
+        The references, whose metadata must be in Zarr format 2.
+    url
+        The directory to write to, as a path or a URL. It is deleted first if it exists.
+    record_size
+        Number of references to store in each file.
+    categorical_threshold
+        Store each path in a file only once if there are more than this many references
+        for each unique path.
+    """
+    # raises if it isn't installed, so do this before deleting anything
+    arro3_io = soft_import("arro3.io", "writing Kerchunk Parquet references")
+
+    store_refs = refs["refs"]
+    metadata = {
+        key: json.loads(ref)
+        for key, ref in sorted(store_refs.items())
+        # fsspec recognizes metadata in the same way when it reads the files
+        if key.startswith(".z") or "/.z" in key
+    }
+    chunk_grids = {
+        key.removesuffix("/.zarray"): determine_chunk_grid_shape(
+            zarray["shape"], zarray["chunks"]
+        )
+        for key, zarray in metadata.items()
+        if key.endswith("/.zarray")
+    }
+
+    files: dict[tuple[str, int], dict[int, Any]] = defaultdict(dict)
+    for key, ref in store_refs.items():
+        if key in metadata:
+            continue
+        name, chunk_key = key.rsplit("/", 1)
+        chunk_number = 0
+        if chunk_grid := chunk_grids[name]:
+            chunk_index = tuple(int(i) for i in chunk_key.split("."))
+            chunk_number = int(np.ravel_multi_index(chunk_index, chunk_grid))
+        file_number, row = divmod(chunk_number, record_size)
+        files[name, file_number][row] = ref
+
+    store: ObjectStore
+    if "://" in url and not url.startswith("file://"):
+        store = from_url(url)
+        store.delete([file["path"] for batch in store.list() for file in batch])
+    else:
+        directory = Path(remove_file_uri_prefix(url)).expanduser()
+        if directory.exists():
+            if Path.cwd().is_relative_to(directory.resolve()):
+                raise ValueError(
+                    f"Can't replace {url}, as it holds the current directory"
+                )
+            # unlike LocalStore, this doesn't delete the files behind symlinks
+            shutil.rmtree(directory)
+        store = LocalStore(directory, mkdir=True)
+
+    for (name, file_number), rows in files.items():
+        paths = [ref[0] for ref in rows.values() if not isinstance(ref, str)]
+        refs_per_path = len(paths) / (len(set(paths)) or 1)
+        contents = io.BytesIO()
+        arro3_io.write_parquet(
+            _kerchunk_refs_to_table(rows, record_size),
+            contents,
+            compression="zstd(3)",
+            dictionary_enabled=False,
+            column_dictionary_enabled={"path": refs_per_path > categorical_threshold},
+            skip_arrow_metadata=True,
+        )
+        store.put(f"{name}/refs.{file_number}.parq", contents.getvalue())
+
+    zmetadata = {"metadata": metadata, "record_size": record_size}
+    store.put(".zmetadata", json.dumps(zmetadata, separators=(",", ":")).encode())
+
+
+def _kerchunk_refs_to_table(rows: dict[int, Any], record_size: int) -> "Table":
+    """Rows without a reference have neither a path nor raw data, so the chunk is missing."""
+    from arro3.core import Array, DataType, Field, Schema, Table
+
+    paths: list[str | None] = [None] * record_size
+    offsets = np.zeros(record_size, dtype="int64")
+    sizes = np.zeros(record_size, dtype="int64")
+    raws: list[bytes | None] = [None] * record_size
+    for row, ref in rows.items():
+        if isinstance(ref, str):
+            raws[row] = base64.b64decode(ref.removeprefix("base64:"))
+        else:
+            paths[row], offsets[row], sizes[row] = ref
+
+    schema = Schema(
+        [
+            Field("path", DataType.utf8(), nullable=True),
+            Field("offset", DataType.int64(), nullable=False),
+            Field("size", DataType.int64(), nullable=False),
+            Field("raw", DataType.binary(), nullable=True),
+        ]
+    )
+    arrays = [
+        Array(paths, DataType.utf8()),
+        Array(offsets),
+        Array(sizes),
+        Array(raws, DataType.binary()),
+    ]
+    return Table.from_arrays(arrays, schema=schema)
 
 
 def remove_file_uri_prefix(path: str):
