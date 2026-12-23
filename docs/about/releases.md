@@ -74,6 +74,11 @@
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
   Closes [#1153](https://github.com/zarr-developers/VirtualiZarr/issues/1153).
   By [Raphael Fakhri](https://github.com/RaphaelFakhri).
+- `ManifestStore.get` now returns `None` for keys that don't exist, instead of the closest parent node,
+  so opening a missing group or array raises `GroupNotFoundError` / `ArrayNotFoundError`.
+  Closes [#1181](https://github.com/zarr-developers/VirtualiZarr/issues/1181),
+  fixed in [#1184](https://github.com/zarr-developers/VirtualiZarr/pull/1184).
+  By [Selman Özleyen](https://github.com/selmanozleyen).
 - Sub-chunk slicing of uncompressed arrays now applies along the first axis, in storage order, whose chunk length
   is greater than 1, rather than only axis 0. Arrays with one time step per chunk, such as NetCDF-3 files with a
   `(1, level, y, x)` chunk, can now be sliced along `level` without loading data.
