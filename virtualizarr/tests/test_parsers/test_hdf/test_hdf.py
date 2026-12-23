@@ -625,6 +625,28 @@ class TestCompoundObjectFields:
 
 @requires_hdf5plugin
 @requires_imagecodecs
+@pytest.mark.parametrize("holder", ["dataset", "attribute"])
+def test_compound_that_h5py_misreads(tmp_path, holder):
+    # A bfloat16, for which NumPy has no type: a sign bit, 8 exponent bits, 7 others
+    bfloat16 = h5py.h5t.IEEE_F16LE.copy()
+    bfloat16.set_fields(15, 7, 8, 0, 7)
+    bfloat16.set_ebias(127)
+    compound = h5py.h5t.create(h5py.h5t.COMPOUND, 6)
+    compound.insert(b"weight", 0, bfloat16)
+    compound.insert(b"id", 2, h5py.h5t.STD_I32LE)
+    if h5py.h5t.py_create(compound.dtype).get_size() == compound.dtype.itemsize:
+        pytest.skip("h5py has fixed this, so HDFParser no longer has to check for it")
+
+    filepath = str(tmp_path / "bfloat16.h5")
+    with h5py.File(filepath, "w") as f:
+        create = h5py.h5d.create if holder == "dataset" else h5py.h5a.create
+        create(f.id, b"weights", compound, h5py.h5s.create_simple((2,)))
+    with pytest.raises(ValueError, match=f"{holder} 'weights'"):
+        _parse(f"file://{filepath}")
+
+
+@requires_hdf5plugin
+@requires_imagecodecs
 class TestExtractAttributes:
     def test_root_attribute(self, root_attributes_hdf5_url):
         manifest_store = manifest_store_from_hdf_url(root_attributes_hdf5_url)

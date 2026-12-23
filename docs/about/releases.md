@@ -51,6 +51,9 @@
   attributes that hold several values, such as `valid_range`, to the first one, drops arrays that share their name with
   another, or returns 0 instead of the fill value for data that was never written.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` now raises a `ValueError` for compound values with a member that NumPy has no equivalent type for, such as
+  a bfloat16, because h5py doesn't read them correctly ([h5py/h5py#3041](https://github.com/h5py/h5py/pull/3041)).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Passing `loadable_variables=[]` no longer reads any chunks. Previously the dimension coordinates were still read and
   decoded, and then thrown away.
   By [Tom Nicholas](https://github.com/TomNicholas).
