@@ -34,6 +34,9 @@
   xarray before 2026.12.0, for example with *"Failed to decode fill_value: expected str or bytes"*.
   Fixes the kerchunk case of [#989](https://github.com/zarr-developers/VirtualiZarr/issues/989).
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `ENVIParser` now reads long header lines in time proportional to their length, where a line of many spaces could
+  previously take seconds or more.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Documentation
 
