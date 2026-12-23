@@ -16,7 +16,10 @@ import xarray as xr
 
 from virtualizarr.manifests import ManifestArray
 from virtualizarr.types.kerchunk import KerchunkStoreRefs
-from virtualizarr.writers.kerchunk import dataset_to_kerchunk_refs
+from virtualizarr.writers.kerchunk import (
+    dataset_to_kerchunk_refs,
+    kerchunk_refs_to_parquet,
+)
 
 if TYPE_CHECKING:
     from icechunk import IcechunkStore  # type: ignore[import-not-found]
@@ -237,16 +240,12 @@ class _VirtualiZarrDatasetAccessor:
 
             return None
         elif format == "parquet":
-            from kerchunk.df import refs_to_dataframe
+            if filepath is None:
+                raise ValueError("Filepath must be provided when format is 'parquet'")
 
-            if isinstance(filepath, Path):
-                url = str(filepath)
-            elif isinstance(filepath, str):
-                url = filepath
-
-            refs_to_dataframe(
+            kerchunk_refs_to_parquet(
                 refs,
-                url=url,
+                url=str(filepath),
                 record_size=record_size,
                 categorical_threshold=categorical_threshold,
             )

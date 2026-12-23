@@ -267,6 +267,7 @@ show_error_codes = true
 module = [
     "astropy.*",
     "docker",
+    "fastparquet.*",
     "fsspec.*",
     "gribberish.*",
     "s3fs.*",

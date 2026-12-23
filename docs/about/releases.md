@@ -4,6 +4,10 @@
 
 ### New Features
 
+- `to_kerchunk(format="parquet")` no longer requires the `kerchunk` library, so the `kerchunk` extra now installs
+  everything it needs. The references it writes are the same as before.
+  Part of [#1099](https://github.com/zarr-developers/VirtualiZarr/issues/1099).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `ManifestArray` can be transposed, with `.transpose()`, `.T`, `np.transpose` or `np.permute_dims`, so
   `vds.transpose(...)` works on virtual datasets. No data is read: the chunk manifest is reordered, and a `transpose`
   codec is added only when a chunk extends along axes whose order changes. An existing `transpose` codec, as on
@@ -20,6 +24,8 @@
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
   fixed in [#1151](https://github.com/zarr-developers/VirtualiZarr/pull/1151).
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `to_kerchunk(format="parquet")` no longer raises a `KeyError` for datasets that have a scalar variable.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Slicing an uncompressed virtual array within a single chunk now trims inlined chunks to the selected
   rows, as it already did for virtual chunk references. Previously the inlined chunk kept all of its

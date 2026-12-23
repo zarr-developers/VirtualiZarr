@@ -1,9 +1,11 @@
 import base64
 import json
+from collections import defaultdict
 from dataclasses import replace
 from typing import Any, Literal, cast
 
 import numpy as np
+import pandas as pd
 import ujson
 from numcodecs.abc import Codec
 from xarray import Dataset, Variable
@@ -20,7 +22,7 @@ from virtualizarr.manifests import ManifestArray
 from virtualizarr.manifests.manifest import join
 from virtualizarr.manifests.utils import create_v3_array_metadata
 from virtualizarr.types.kerchunk import KerchunkArrRefs, KerchunkStoreRefs
-from virtualizarr.utils import convert_v3_to_v2_metadata
+from virtualizarr.utils import convert_v3_to_v2_metadata, determine_chunk_grid_shape
 
 
 class NumpyEncoder(json.JSONEncoder):
@@ -140,6 +142,103 @@ def dataset_to_kerchunk_refs(
     }
 
     return cast(KerchunkStoreRefs, ds_refs)
+
+
+def kerchunk_refs_to_parquet(
+    refs: KerchunkStoreRefs,
+    url: str,
+    record_size: int = 100_000,
+    categorical_threshold: int = 10,
+) -> None:
+    """
+    Write the references created by ``dataset_to_kerchunk_refs`` to a directory of parquet files.
+
+    Each array has one row for every chunk in its chunk grid, divided between files of
+    ``record_size`` rows. See https://fsspec.github.io/kerchunk/spec.html#parquet-references
+
+    Parameters
+    ----------
+    refs
+        The references, whose metadata must be in Zarr format 2.
+    url
+        The directory to write to, as a path or a URL. It is deleted first if it exists.
+    record_size
+        Number of references to store in each file.
+    categorical_threshold
+        Store the paths in a file as categories if there are more than this many
+        references for each unique path.
+    """
+    # Optional dependencies. Pandas needs fastparquet, so check that it's installed before
+    # deleting anything, and fsspec is the only way to give it a URL.
+    import fastparquet  # noqa: F401
+    import fsspec
+
+    store_refs = refs["refs"]
+    metadata = {
+        key: json.loads(ref)
+        for key, ref in sorted(store_refs.items())
+        # fsspec recognizes metadata in the same way when it reads the files
+        if key.startswith(".z") or "/.z" in key
+    }
+    chunk_grids = {
+        key.removesuffix("/.zarray"): determine_chunk_grid_shape(
+            zarray["shape"], zarray["chunks"]
+        )
+        for key, zarray in metadata.items()
+        if key.endswith("/.zarray")
+    }
+
+    files: dict[tuple[str, int], dict[int, Any]] = defaultdict(dict)
+    for key, ref in store_refs.items():
+        if key in metadata:
+            continue
+        name, chunk_key = key.rsplit("/", 1)
+        chunk_number = 0
+        if chunk_grid := chunk_grids[name]:
+            chunk_index = tuple(int(i) for i in chunk_key.split("."))
+            chunk_number = int(np.ravel_multi_index(chunk_index, chunk_grid))
+        file_number, row = divmod(chunk_number, record_size)
+        files[name, file_number][row] = ref
+
+    fs, root = fsspec.core.url_to_fs(url)
+    if fs.exists(root):
+        fs.rm(root, recursive=True)
+    fs.makedirs(root, exist_ok=True)
+
+    for (name, file_number), rows in files.items():
+        fs.makedirs(f"{root}/{name}", exist_ok=True)
+        df = _kerchunk_refs_to_dataframe(rows, record_size)
+        if df["path"].count() / (df["path"].nunique() or 1) > categorical_threshold:
+            df["path"] = df["path"].astype("category")
+        df.to_parquet(
+            fs.unstrip_protocol(f"{root}/{name}/refs.{file_number}.parq"),
+            engine="fastparquet",
+            compression="zstd",
+            index=False,
+            storage_options=fs.storage_options,
+            stats=False,
+            object_encoding={"path": "utf8", "raw": "bytes"},
+            has_nulls=["path", "raw"],
+        )
+
+    zmetadata = {"metadata": metadata, "record_size": record_size}
+    fs.pipe_file(
+        f"{root}/.zmetadata", json.dumps(zmetadata, separators=(",", ":")).encode()
+    )
+
+
+def _kerchunk_refs_to_dataframe(rows: dict[int, Any], record_size: int) -> pd.DataFrame:
+    """Rows without a reference have neither a path nor raw data, so the chunk is missing."""
+    paths = np.full(record_size, None, dtype=object)
+    offsets = np.zeros(record_size, dtype="int64")
+    sizes = np.zeros(record_size, dtype="int64")
+    raws = np.full(record_size, None, dtype=object)
+    for row, ref in rows.items():
+        if isinstance(ref, str):
+            raws[row] = base64.b64decode(ref.removeprefix("base64:"))
+        else:
+            paths[row], offsets[row], sizes[row] = ref
+    return pd.DataFrame({"path": paths, "offset": offsets, "size": sizes, "raw": raws})
 
 
 def remove_file_uri_prefix(path: str):

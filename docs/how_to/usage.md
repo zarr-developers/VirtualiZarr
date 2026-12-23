@@ -524,7 +524,7 @@ This is equivalent to kerchunk's concept of "inlining", but done on a per-array 
     Currently you can only serialize in-memory variables to kerchunk references if they do not have any encoding.
 
 When you have many chunks, the reference file can get large enough to be unwieldy as JSON.
-In that case the references can be instead stored as parquet, which again this uses kerchunk internally.
+In that case the references can instead be stored as parquet.
 
 ```python
 combined_vds.vz.to_kerchunk('output/combined.parquet', format='parquet')

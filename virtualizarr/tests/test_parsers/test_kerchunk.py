@@ -3,6 +3,7 @@ from typing import Any, Callable, Generator, Optional
 
 import numpy as np
 import obstore
+import pandas as pd
 import pytest
 import ujson
 import xarray as xr
@@ -15,8 +16,37 @@ from virtualizarr.manifests import (
     ManifestStore,
 )
 from virtualizarr.parsers import KerchunkJSONParser, KerchunkParquetParser
-from virtualizarr.tests import has_fastparquet, requires_kerchunk
+from virtualizarr.tests import has_fastparquet
+from virtualizarr.writers.kerchunk import kerchunk_refs_to_parquet
 from virtualizarr.xarray import open_virtual_dataset
+
+# Written by the kerchunk library, version 0.2.10, for the tests not to depend on it:
+#
+#     from kerchunk.df import refs_to_dataframe
+#     refs_to_dataframe(REFS, "kerchunk_refs", record_size=4, categorical_threshold=1)
+PARQUET_FIXTURE = Path(__file__).resolve().parents[1] / "data" / "kerchunk_refs"
+
+# Of the 6 chunks of "a", 3 are missing.
+REFS: Any = {
+    "version": 1,
+    "refs": {
+        ".zgroup": '{"zarr_format":2}',
+        "a/.zarray": (
+            '{"chunks":[1,2],"compressor":null,"dtype":"<i4","fill_value":0,'
+            '"filters":null,"order":"C","shape":[3,4],"zarr_format":2}'
+        ),
+        "a/.zattrs": '{"_ARRAY_DIMENSIONS":["x","y"]}',
+        "a/0.0": ["s3://bucket/a.nc", 0, 8],
+        "a/1.1": ["s3://bucket/a.nc", 8, 8],
+        "a/2.1": ["s3://bucket/b.nc", 100, 8],
+        "b/.zarray": (
+            '{"chunks":[2],"compressor":null,"dtype":"<i4","fill_value":0,'
+            '"filters":null,"order":"C","shape":[2],"zarr_format":2}'
+        ),
+        "b/.zattrs": '{"_ARRAY_DIMENSIONS":["z"]}',
+        "b/0": "base64:AQIDBAUGBwg=",
+    },
+}
 
 
 def gen_ds_refs(
@@ -155,7 +185,6 @@ def test_null_chunk_reference_treated_as_missing():
     assert chunk_entry["length"] == 0
 
 
-@requires_kerchunk
 @pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
 def test_kerchunk_parquet_sparse_array(tmp_path, local_registry):
     """
@@ -164,9 +193,6 @@ def test_kerchunk_parquet_sparse_array(tmp_path, local_registry):
     This tests reading a kerchunk parquet where not all chunks are present,
     which is a common case for sparse arrays.
     """
-    import pandas as pd
-    from kerchunk.df import refs_to_dataframe
-
     # Create refs with only one chunk defined (sparse array)
     refs = {
         "version": 1,
@@ -180,8 +206,7 @@ def test_kerchunk_parquet_sparse_array(tmp_path, local_registry):
     }
 
     ref_filepath = tmp_path / "sparse.parq"
-    with pd.option_context("future.infer_string", False):
-        refs_to_dataframe(fo=refs, url=str(ref_filepath))
+    kerchunk_refs_to_parquet(refs, str(ref_filepath))
 
     parser = KerchunkParquetParser()
     with open_virtual_dataset(
@@ -319,7 +344,6 @@ def test_relative_path_to_absolute_cloud_url(
         }
 
 
-@requires_kerchunk
 @pytest.mark.parametrize(
     "reference_format",
     ["json", "invalid", *(["parquet"] if has_fastparquet else [])],
@@ -346,21 +370,12 @@ def test_open_virtual_dataset_existing_kerchunk_refs(
         # Test valid json and parquet reference formats
         if reference_format == "json":
             ref_filepath = tmp_path / "ref.json"
-
-            import ujson
-
             with open(ref_filepath, "w") as json_file:
                 ujson.dump(example_reference_dict, json_file)
             parser = KerchunkJSONParser(fs_root="file://")
         if reference_format == "parquet":
-            import pandas as pd
-            from kerchunk.df import refs_to_dataframe
-
             ref_filepath = tmp_path / "ref.parquet"
-            with pd.option_context("future.infer_string", False):
-                refs_to_dataframe(
-                    fo=example_reference_dict, url=ref_filepath.as_posix()
-                )
+            kerchunk_refs_to_parquet(example_reference_dict, str(ref_filepath))
             parser = KerchunkParquetParser(fs_root="file://")
         expected_refs = netcdf4_virtual_dataset.vz.to_kerchunk(format="dict")
         with open_virtual_dataset(
@@ -383,7 +398,6 @@ def test_open_virtual_dataset_existing_kerchunk_refs(
             assert set(vds.variables) == set(netcdf4_virtual_dataset.variables)
 
 
-@requires_kerchunk
 def _refs_with_one_inlined_one_virtual(inline_repr: str) -> dict:
     """Kerchunk refs describing a (2, 4) int32 array with two (1, 4) chunks:
     position (0, 0) is inlined (carrying ``inline_repr``), position (1, 0) is virtual."""
@@ -433,18 +447,51 @@ def test_parse_inline_refs_json(inline_repr, expected_bytes):
     }
 
 
-@requires_kerchunk
+@pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
+def test_parse_parquet_of_kerchunk_library(local_registry):
+    parser = KerchunkParquetParser()
+    arrays = parser(str(PARQUET_FIXTURE), registry=local_registry)._group.arrays
+    assert arrays["a"].manifest.dict() == {
+        "0.0": {"path": "s3://bucket/a.nc", "offset": 0, "length": 8},
+        "1.1": {"path": "s3://bucket/a.nc", "offset": 8, "length": 8},
+        "2.1": {"path": "s3://bucket/b.nc", "offset": 100, "length": 8},
+    }
+    assert arrays["b"].manifest._inlined == {(0,): bytes(range(1, 9))}
+
+
+@pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
+def test_write_same_parquet_as_kerchunk_library(tmp_path):
+    def read_tables(directory: Path) -> dict[str, pd.DataFrame]:
+        return {
+            str(path.relative_to(directory)): pd.read_parquet(
+                path, engine="fastparquet"
+            )
+            for path in directory.rglob("*.parq")
+        }
+
+    kerchunk_refs_to_parquet(
+        REFS, str(tmp_path), record_size=4, categorical_threshold=1
+    )
+
+    tables, expected_tables = read_tables(tmp_path), read_tables(PARQUET_FIXTURE)
+    assert tables.keys() == expected_tables.keys()
+    for name, expected in expected_tables.items():
+        pd.testing.assert_frame_equal(tables[name], expected)
+
+    metadata, expected_metadata = (
+        ujson.loads((directory / ".zmetadata").read_text())
+        for directory in (tmp_path, PARQUET_FIXTURE)
+    )
+    assert metadata == expected_metadata
+
+
 @pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
 def test_parse_inline_refs_parquet(tmp_path, local_registry):
-    import pandas as pd
-    from kerchunk.df import refs_to_dataframe
-
     expected_bytes = b"\x01\x02\x03\x04\x05\x06\x07\x08"
     refs = _refs_with_one_inlined_one_virtual("base64:" + "AQIDBAUGBwg=")
 
     ref_filepath = tmp_path / "ref.parquet"
-    with pd.option_context("future.infer_string", False):
-        refs_to_dataframe(fo=refs, url=ref_filepath.as_posix())
+    kerchunk_refs_to_parquet(refs, str(ref_filepath))
 
     parser = KerchunkParquetParser()
     manifeststore = parser(ref_filepath.as_posix(), registry=local_registry)
@@ -690,7 +737,6 @@ class TestZarrV3Refs:
 
         assert list(manifestgroup_from_kerchunk_refs(refs).arrays) == ["a"]
 
-    @requires_kerchunk
     def test_load_manifest(
         self, tmp_path, netcdf4_file, netcdf4_virtual_dataset, local_registry
     ):
@@ -715,7 +761,6 @@ class TestZarrV3Refs:
         ):
             xrt.assert_identical(ds, manifest_ds)
 
-    @requires_kerchunk
     def test_virtual_dataset_roundtrip(self, tmp_path, netcdf4_file, local_registry):
         from virtualizarr.parsers import HDFParser
 
@@ -736,7 +781,6 @@ class TestZarrV3Refs:
                 xrt.assert_identical(roundtripped, vds)
 
 
-@requires_kerchunk
 def test_load_manifest(tmp_path, netcdf4_file, netcdf4_virtual_dataset, local_registry):
     refs = netcdf4_virtual_dataset.vz.to_kerchunk(format="dict")
     ref_filepath = tmp_path / "ref.json"
