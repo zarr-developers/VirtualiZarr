@@ -1,14 +1,22 @@
 import sys
+from dataclasses import dataclass, replace
 
+import numcodecs
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+from numcodecs.abc import Codec
+from numcodecs.compat import ensure_bytes
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import LocalStore
 from xarray import Dataset
+from zarr.abc.codec import ArrayBytesCodec
 from zarr.core.metadata.v2 import ArrayV2Metadata
+from zarr.registry import register_codec
 
+from conftest import ZLIB_CODEC
+from virtualizarr.codecs import FITS_ASCII_CODEC_NAME
 from virtualizarr.manifests import ChunkManifest, ManifestArray
 from virtualizarr.manifests.utils import create_v3_array_metadata
 from virtualizarr.parsers import KerchunkJSONParser, KerchunkParquetParser
@@ -678,6 +686,106 @@ def test_write_inlined_vlen_string_chunks_readable():
     fs = fsspec.filesystem("reference", fo=refs)
     zarr_arr = zarr.open_array(fs.get_mapper("a"), mode="r", zarr_format=2)
     np.testing.assert_array_equal(zarr_arr[:], values.astype(str))
+
+
+TEXT_CODEC_ID = "virtualizarr.tests.text"
+
+
+class _TextNumcodec(Codec):
+    """Store an int64 chunk as comma-separated text.
+
+    Stands in for a custom array-to-bytes codec, such as a GRIB decoder, that has a
+    numcodecs implementation as well as a Zarr v3 one.
+    """
+
+    codec_id = TEXT_CODEC_ID
+
+    def encode(self, buf):
+        return ",".join(str(value) for value in np.asarray(buf).ravel()).encode()
+
+    def decode(self, buf, out=None):
+        return np.array(ensure_bytes(buf).decode().split(","), dtype="<i8")
+
+
+@dataclass(frozen=True)
+class _TextCodec(ArrayBytesCodec):
+    """The Zarr v3 side of ``_TextNumcodec``; only its metadata is used here."""
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls()
+
+    def to_dict(self):
+        return {"name": TEXT_CODEC_ID}
+
+    def compute_encoded_size(self, input_byte_length, chunk_spec):
+        raise NotImplementedError
+
+
+numcodecs.register_codec(_TextNumcodec)
+register_codec(TEXT_CODEC_ID, _TextCodec)
+
+
+def test_write_custom_array_bytes_codec_readable():
+    # regression test for https://github.com/zarr-developers/VirtualiZarr/issues/770
+    # Unlike the bytes codec, a custom array-bytes codec does work that the v2 dtype
+    # can't, so it must be written as a filter, ahead of the compressor.
+    import fsspec
+    import zarr
+    from numcodecs import Zlib
+
+    values = np.array([1, 22, 333, 4444], dtype="<i8")
+    chunk = Zlib(level=1).encode(_TextNumcodec().encode(values))
+    manifest = ChunkManifest(
+        entries={"0": {"path": "", "offset": 0, "length": 0, "data": chunk}}
+    )
+    metadata = create_v3_array_metadata(
+        shape=(4,),
+        chunk_shape=(4,),
+        data_type=values.dtype,
+        codecs=[{"name": TEXT_CODEC_ID}, ZLIB_CODEC],
+    )
+    arr = ManifestArray(chunkmanifest=manifest, metadata=metadata)
+    refs = Dataset({"a": (["x"], arr)}).vz.to_kerchunk(format="dict")
+
+    fs = fsspec.filesystem("reference", fo=refs)
+    zarr_arr = zarr.open_array(fs.get_mapper("a"), mode="r", zarr_format=2)
+    np.testing.assert_array_equal(zarr_arr[:], values)
+
+
+def test_convert_v3_to_v2_metadata_custom_codec_keeps_its_own_byte_order():
+    # This codec reads big-endian data and returns normal little-endian numbers.
+    # So the dtype must stay little-endian, or the numbers would be read wrongly.
+    @dataclass(frozen=True)
+    class BigEndianCodec(_TextCodec):
+        endian: str = "big"
+
+    metadata = create_v3_array_metadata(
+        shape=(4,), chunk_shape=(4,), data_type=np.dtype("<i8"), codecs=[]
+    )
+    v2_metadata = convert_v3_to_v2_metadata(
+        replace(metadata, codecs=(BigEndianCodec(),))
+    )
+    assert v2_metadata.filters == (_TextNumcodec(),)
+    assert v2_metadata.dtype.to_native_dtype() == np.dtype("<i8")
+
+
+def test_convert_v3_to_v2_metadata_raises_for_codec_without_numcodec():
+    # The FITS ASCII table codec has no numcodecs equivalent, so Zarr format 2
+    # metadata can't hold it, and leaving it out would make the chunks unreadable.
+    metadata = create_v3_array_metadata(
+        shape=(2,),
+        chunk_shape=(2,),
+        data_type=np.dtype([("a", "<i4")]),
+        codecs=[
+            {
+                "name": FITS_ASCII_CODEC_NAME,
+                "configuration": {"columns": [["a", 0, 4, "<i4"]], "row_nbytes": 4},
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="zarr_format=3"):
+        convert_v3_to_v2_metadata(metadata)
 
 
 def test_codec_endian_normalizes_enum_and_str():

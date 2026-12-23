@@ -67,6 +67,13 @@
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
   Closes [#1153](https://github.com/zarr-developers/VirtualiZarr/issues/1153).
   By [Raphael Fakhri](https://github.com/RaphaelFakhri).
+- `to_kerchunk` no longer silently drops array-to-bytes codecs other than `bytes`, such as a custom codec from a
+  third-party parser, when writing Zarr format 2 metadata (the default). Such a codec is now written into the
+  `.zarray` filters, in pipeline order. A codec that numcodecs has no equivalent for, such as the FITS ASCII table
+  codec or sharding, now raises a `ValueError` that suggests `zarr_format=3`, rather than producing references whose
+  chunks can't be decoded.
+  Closes [#770](https://github.com/zarr-developers/VirtualiZarr/issues/770).
+  By [maoji-y](https://github.com/maoji-y).
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
   By [Tom Nicholas](https://github.com/TomNicholas).
