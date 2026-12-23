@@ -81,6 +81,10 @@
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
   fixed in [#1151](https://github.com/zarr-developers/VirtualiZarr/pull/1151).
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` now raises a `NotImplementedError` for datasets with external storage, an HDF5 feature that keeps their
+  values in other files. Previously numbers were silently read as zeros, and compound values that contain strings were
+  read from those files, whether or not the `ObjectStoreRegistry` covered them.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `to_kerchunk(format="parquet")` no longer raises a `KeyError` for datasets that have a scalar variable.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - `KerchunkParquetParser` now raises a `ValueError` if one of the Parquet files is damaged. Previously the chunks listed in
