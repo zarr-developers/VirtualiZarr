@@ -213,7 +213,7 @@ def zarr_store_scalar():
 
 
 # Common codec configurations
-DELTA_CODEC = {"name": "numcodecs.delta", "configuration": {"dtype": "<i8"}}
+DELTA_CODEC = {"name": "numcodecs.delta", "configuration": {"dtype": "<i4"}}
 ARRAYBYTES_CODEC = {"name": "bytes", "configuration": {"endian": "little"}}
 BLOSC_CODEC = {
     "name": "blosc",
@@ -444,14 +444,6 @@ def netcdf4_virtual_dataset(netcdf4_file):
         loadable_variables=[],
     ) as ds:
         yield ds
-
-
-@pytest.fixture
-def netcdf4_inlined_ref(netcdf4_file):
-    """Create an inlined reference from a NetCDF4 file."""
-    from kerchunk.hdf import SingleHdf5ToZarr
-
-    return SingleHdf5ToZarr(netcdf4_file, inline_threshold=1000).translate()
 
 
 # HDF5 file fixtures

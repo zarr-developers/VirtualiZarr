@@ -4,6 +4,11 @@
 
 ### New Features
 
+- `to_kerchunk(format="parquet")` no longer requires the `kerchunk` library. It writes the same references with
+  `arro3-io`, which the `kerchunk` extra now installs instead of `fastparquet` and `pandas`. Opening them with
+  `engine="kerchunk"` still requires `fastparquet`, so install that yourself if you do.
+  Part of [#1099](https://github.com/zarr-developers/VirtualiZarr/issues/1099).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `ManifestArray` can be transposed, with `.transpose()`, `.T`, `np.transpose` or `np.permute_dims`, so
   `vds.transpose(...)` works on virtual datasets. No data is read: the chunk manifest is reordered, and a `transpose`
   codec is added only when a chunk extends along axes whose order changes. An existing `transpose` codec, as on
@@ -11,15 +16,51 @@
   ([#163](https://github.com/zarr-developers/VirtualiZarr/issues/163),
   [#872](https://github.com/zarr-developers/VirtualiZarr/issues/872)).
   By [Ben Dichter](https://github.com/bendichter).
+- `HDF4Parser` now reads HDF4 files itself instead of going through `kerchunk.hdf4.HDF4ToZarr`, so virtualizing an
+  HDF4 file no longer requires `kerchunk`. It reads through the `ObjectStoreRegistry` like every other native parser,
+  rather than opening the file with fsspec. It also supports uncompressed arrays, text arrays, and arrays with more than
+  two dimensions or an unlimited one, all of which used to raise an error.
+  Part of [#1099](https://github.com/zarr-developers/VirtualiZarr/issues/1099).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Breaking changes
 
+- `HDF4Parser` no longer accepts a `reader_options` argument. It configured kerchunk's fsspec backend, which the parser
+  no longer uses; storage configuration belongs to the `ObjectStoreRegistry` passed to the parser.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- The `hdf4` extra has been removed. The HDF4 parser now needs nothing beyond virtualizarr's core dependencies, so
+  install plain `virtualizarr` instead.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDF4Parser` now raises a `ValueError` for files without arrays, such as those that hold only raster images or tables,
+  and for arrays whose compression it doesn't support. Before, some of those files gave an empty store, and the arrays
+  only failed when read.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `KerchunkParquetParser` no longer accepts `reader_options`. It now reads the references through the
+  `ObjectStoreRegistry` it is given, as `KerchunkJSONParser` does, so register a store that covers the references as well
+  as the data they point to. The `kerchunk_parquet` extra now only adds `arro3-io`, instead of `fastparquet` and
+  `virtualizarr[remote]`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+
 ### Bug fixes
 
+- `HDF4Parser` now returns the right values for floating-point arrays and attributes. They were read with the wrong
+  byte order, so for example the latitudes and longitudes in MOD05_L2 files were silently wrong. It also no longer cuts
+  attributes that hold several values, such as `valid_range`, to the first one, drops arrays that share their name with
+  another, or returns 0 instead of the fill value for data that was never written.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- Passing `loadable_variables=[]` no longer reads any chunks. Previously the dimension coordinates were still read and
+  decoded, and then thrown away.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Variables passed as `loadable_variables` are no longer read in full while building the virtual dataset.
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
   fixed in [#1151](https://github.com/zarr-developers/VirtualiZarr/pull/1151).
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `to_kerchunk(format="parquet")` no longer raises a `KeyError` for datasets that have a scalar variable.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `KerchunkParquetParser` now raises a `ValueError` if one of the Parquet files is damaged. Previously the chunks listed in
+  that file were silently treated as missing. References with missing chunks can now also be opened when both pandas 3 and
+  `pyarrow` are installed.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Slicing an uncompressed virtual array within a single chunk now trims inlined chunks to the selected
   rows, as it already did for virtual chunk references. Previously the inlined chunk kept all of its
@@ -31,13 +72,49 @@
   `(1, level, y, x)` chunk, can now be sliced along `level` without loading data.
   Closes [#1167](https://github.com/zarr-developers/VirtualiZarr/issues/1167).
   By [Rich Signell](https://github.com/rsignell).
+- Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
+  `filepath`. Type checking also passes with xarray 2026.12.0 again.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- Kerchunk references that hold Zarr format 2 metadata can now be opened when a float variable has a plain number as
+  its `_FillValue` attribute, as `to_kerchunk` writes for loaded variables. Previously, this failed with versions of
+  xarray before 2026.12.0, for example with *"Failed to decode fill_value: expected str or bytes"*.
+  Fixes the kerchunk case of [#989](https://github.com/zarr-developers/VirtualiZarr/issues/989).
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `ENVIParser` now reads long header lines in time proportional to their length, where a line of many spaces could
+  previously take seconds or more.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDF4Parser` now raises a `ValueError` for malformed files whose blocks form a loop, instead of never finishing.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Documentation
 
+- Added a [security policy](https://github.com/zarr-developers/VirtualiZarr/security/policy), which explains how to report a
+  vulnerability privately.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - New [Supported file formats](../supported_formats.md) page listing every file format VirtualiZarr can read, including formats that are another format underneath (e.g. `.h5ad` is HDF5). It links to each format's parser and package, and gives domain tags and caveats. Also adds an API reference page for `ENVIParser`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- The examples that open local files now limit the `LocalStore` to the directory that holds the files, using
+  `LocalStore(prefix=...)`. The "Local" tab of the [usage guide](../how_to/usage.md) also now defines the variables that
+  the next example needs.
   By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Internal changes
+
+- Fixed a test that failed with zarr 3.5.0. It used a Delta filter for 64-bit integers on an array of 32-bit integers,
+  which zarr now refuses to write.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- Added a roundtrip test that reads kerchunk references with fsspec, as kerchunk's xarray engine does, rather than with
+  our own parsers.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- The actions used by the GitHub Actions workflows, and the actions those use, are now pinned to commits in a
+  [workflow lockfile](https://docs.github.com/actions/concepts/security/workflow-dependency-lockfiles)
+  (`.github/workflows/actions.lock`), and Dependabot is configured to keep them current. A new workflow runs
+  [zizmor](https://docs.zizmor.sh/) on changes to the workflows and the Dependabot config, the test workflows now use
+  a read-only token by default, and no workflow leaves checkout credentials on disk.
+  By [Max Jones](https://github.com/maxrjones).
+- Neither the tests nor the library itself need `kerchunk` any more. Roundtrip tests now read data back through a
+  `ManifestStore`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ## v2.8.0 (14th October 2026)
 
