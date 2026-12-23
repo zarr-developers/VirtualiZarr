@@ -10,7 +10,11 @@ from zarr.core.metadata.v2 import ArrayV2Metadata
 from virtualizarr.manifests import ChunkManifest, ManifestArray
 from virtualizarr.manifests.utils import create_v3_array_metadata
 from virtualizarr.parsers import KerchunkJSONParser, KerchunkParquetParser
-from virtualizarr.tests import requires_fastparquet, requires_kerchunk
+from virtualizarr.tests import (
+    requires_arro3_io,
+    requires_fastparquet,
+    requires_kerchunk,
+)
 from virtualizarr.utils import convert_v3_to_v2_metadata, kerchunk_refs_as_json
 
 
@@ -224,6 +228,7 @@ class TestAccessor:
 
     @requires_kerchunk
     @requires_fastparquet
+    @requires_arro3_io
     def test_write_inlined_chunks_roundtrip_parquet(self, tmp_path, array_v3_metadata):
         # As above but via the parquet serialization.
         inlined = b"\x01\x02\x03\x04\x05\x06\x07\x08"
