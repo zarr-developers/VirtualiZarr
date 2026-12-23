@@ -99,7 +99,6 @@ def _get_fill_value(dataset: H5Dataset):
 
 def _construct_manifest_array(
     filepath: str,
-    reader: ReadableFile,
     dataset: H5Dataset,
     group: str,
     links_and_references: bool = False,
@@ -111,8 +110,6 @@ def _construct_manifest_array(
     ----------
     filepath
         The path of the hdf5 file.
-    reader
-        The open hdf5 file.
     dataset
         An h5py dataset.
     group
@@ -152,9 +149,7 @@ def _construct_manifest_array(
     # is read at parse time into a struct with fixed-length string fields.
     compound = None
     if dtype.names is not None and any(dtype[name].kind == "O" for name in dtype.names):
-        compound, reference_fields = _read_compound(
-            dataset, reader, links_and_references
-        )
+        compound, reference_fields = _read_compound(dataset, links_and_references)
         dtype = compound.dtype
     if vlen_string or (object_reference and links_and_references):
         dtype = np.dtypes.StringDType()
@@ -228,7 +223,6 @@ def _construct_manifest_array(
     if inlined_strings:
         manifest = _inlined_vlen_string_manifest(
             dataset,
-            reader,
             chunks=chunks,
             fill_value=fill_value,
             read=_reference_paths(dataset) if object_reference else None,
@@ -335,8 +329,10 @@ def _construct_manifest_group(
                     continue
             item = g[key]
             if isinstance(item, h5py.Dataset):
+                if item.dtype.hasobject:  # its values are read while parsing
+                    _check_chunk_sizes(item, reader)
                 arrays[key] = _construct_manifest_array(
-                    filepath, reader, item, group_name, links_and_references
+                    filepath, item, group_name, links_and_references
                 )
             elif isinstance(item, h5py.Group):
                 groups[key] = _construct_manifest_group(
@@ -644,11 +640,6 @@ def _check_chunk_sizes(dataset: H5Dataset, reader: ReadableFile) -> None:
     decompresses to the right size from version 2.2.0, and h5py's wheels include an
     older one.
     """
-    if dataset.is_virtual:
-        raise NotImplementedError(
-            f"HDFParser can't read the values of {dataset.name!r} while parsing, because "
-            "it is an HDF5 virtual dataset, whose chunks belong to other datasets."
-        )
     if dataset.chunks is None:
         return
 
@@ -683,7 +674,6 @@ def _check_chunk_sizes(dataset: H5Dataset, reader: ReadableFile) -> None:
 
 def _inlined_vlen_string_manifest(
     dataset: H5Dataset,
-    reader: ReadableFile,
     *,
     chunks: tuple[int, ...],
     fill_value: str | None,
@@ -701,8 +691,6 @@ def _inlined_vlen_string_manifest(
     ----------
     dataset
         An h5py variable-length string dataset, of either character set.
-    reader
-        The open HDF5 file.
     chunks
         The chunk shape, as returned by ``_vlen_string_chunk_shape``.
     fill_value
@@ -721,7 +709,6 @@ def _inlined_vlen_string_manifest(
     shape = dataset.shape
     if dataset.size == 0 or dataset.id.get_storage_size() == 0:
         return ChunkManifest(entries={}, shape=shape)
-    _check_chunk_sizes(dataset, reader)
 
     codec = VLenUTF8()
     if read is None:
@@ -792,7 +779,7 @@ def _reference_paths(dataset: H5Dataset) -> Callable[[tuple[slice, ...]], np.nda
 
 
 def _read_compound(
-    dataset: H5Dataset, reader: ReadableFile, links_and_references: bool
+    dataset: H5Dataset, links_and_references: bool
 ) -> tuple[np.ndarray, list[str]]:
     """
     Read a compound dataset that has variable-length string or object reference fields.
@@ -811,7 +798,11 @@ def _read_compound(
     """
     import h5py
 
-    _check_chunk_sizes(dataset, reader)
+    if dataset.is_virtual:
+        raise NotImplementedError(
+            f"HDFParser can't read the values of {dataset.name!r} while parsing, because "
+            "it is an HDF5 virtual dataset, whose chunks belong to other datasets."
+        )
     raw = dataset[()] if dataset.shape == () else dataset[...]
     fields: list[tuple[str, np.dtype]] = []
     columns: dict[str, np.ndarray] = {}
