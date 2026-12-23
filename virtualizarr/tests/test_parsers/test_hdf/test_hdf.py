@@ -62,6 +62,19 @@ class TestDatasetDims:
         with pytest.raises(ValueError, match="dimension scales attached"):
             manifest_store_from_hdf_url(multiple_dimension_scales_hdf5_url)
 
+    def test_unsaved_dimension_scale(self, unsaved_dimension_scale_hdf5_url):
+        # https://github.com/h5py/h5py/issues/2412
+        manifest_store = manifest_store_from_hdf_url(unsaved_dimension_scale_hdf5_url)
+        assert manifest_store._group.arrays["data"].metadata.dimension_names == (
+            "phony_dim_0",
+        )
+
+    def test_other_class(self, image_hdf5_url):
+        manifest_store = manifest_store_from_hdf_url(image_hdf5_url)
+        assert manifest_store._group.arrays["data"].metadata.dimension_names == (
+            "phony_dim_0",
+        )
+
     def test_no_dimension_scales(self, no_chunks_hdf5_url):
         manifest_store = manifest_store_from_hdf_url(no_chunks_hdf5_url)
         assert manifest_store._group.arrays["data"].metadata.dimension_names == (
