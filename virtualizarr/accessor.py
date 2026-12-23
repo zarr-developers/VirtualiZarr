@@ -207,9 +207,8 @@ class _VirtualiZarrDatasetAccessor:
             Number of references to store in each reference file (default 100,000). Bigger values
             mean fewer read requests but larger memory footprint. Only available when `format` is 'parquet'.
         categorical_threshold
-            Encode urls as pandas.Categorical to reduce memory footprint if the ratio
-            of the number of unique urls to total number of refs for each variable
-            is greater than or equal to this number (default 10). Only available when `format` is 'parquet'.
+            Store each url in a reference file only once if there are more than this many references
+            for each unique url (default 10). Only available when `format` is 'parquet'.
         zarr_format
             The Zarr format of the metadata in the references (default 2). Format 2 writes
             `.zgroup`, `.zarray` and `.zattrs` keys. Format 3 writes `zarr.json` keys and chunk

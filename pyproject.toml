@@ -95,7 +95,7 @@ icechunk = [
 ]
 
 
-kerchunk = ["fastparquet", "pandas"]
+kerchunk = ["arro3-io"]
 
 all_writers = [
     "virtualizarr[icechunk]",
@@ -267,7 +267,6 @@ show_error_codes = true
 module = [
     "astropy.*",
     "docker",
-    "fastparquet.*",
     "fsspec.*",
     "gribberish.*",
     "s3fs.*",

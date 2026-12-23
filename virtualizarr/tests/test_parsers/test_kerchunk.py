@@ -16,7 +16,7 @@ from virtualizarr.manifests import (
     ManifestStore,
 )
 from virtualizarr.parsers import KerchunkJSONParser, KerchunkParquetParser
-from virtualizarr.tests import has_fastparquet
+from virtualizarr.tests import has_arro3_io, has_fastparquet, requires_arro3_io
 from virtualizarr.writers.kerchunk import kerchunk_refs_to_parquet
 from virtualizarr.xarray import open_virtual_dataset
 
@@ -186,6 +186,7 @@ def test_null_chunk_reference_treated_as_missing():
 
 
 @pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
+@requires_arro3_io
 def test_kerchunk_parquet_sparse_array(tmp_path, local_registry):
     """
     Integration test: kerchunk parquet with sparse chunks (some missing) should work.
@@ -346,7 +347,11 @@ def test_relative_path_to_absolute_cloud_url(
 
 @pytest.mark.parametrize(
     "reference_format",
-    ["json", "invalid", *(["parquet"] if has_fastparquet else [])],
+    [
+        "json",
+        "invalid",
+        *(["parquet"] if has_fastparquet and has_arro3_io else []),
+    ],
 )
 def test_open_virtual_dataset_existing_kerchunk_refs(
     tmp_path, netcdf4_virtual_dataset, reference_format, local_registry
@@ -460,23 +465,26 @@ def test_parse_parquet_of_kerchunk_library(local_registry):
 
 
 @pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
+@requires_arro3_io
 def test_write_same_parquet_as_kerchunk_library(tmp_path):
-    def read_tables(directory: Path) -> dict[str, pd.DataFrame]:
-        return {
+    def read_tables(directory: Path) -> dict[str, dict]:
+        tables = {
             str(path.relative_to(directory)): pd.read_parquet(
                 path, engine="fastparquet"
             )
             for path in directory.rglob("*.parq")
+        }
+        # kerchunk stores the paths as categories, which have another missing value
+        return {
+            name: table.astype(object).fillna("missing").to_dict("list")
+            for name, table in tables.items()
         }
 
     kerchunk_refs_to_parquet(
         REFS, str(tmp_path), record_size=4, categorical_threshold=1
     )
 
-    tables, expected_tables = read_tables(tmp_path), read_tables(PARQUET_FIXTURE)
-    assert tables.keys() == expected_tables.keys()
-    for name, expected in expected_tables.items():
-        pd.testing.assert_frame_equal(tables[name], expected)
+    assert read_tables(tmp_path) == read_tables(PARQUET_FIXTURE)
 
     metadata, expected_metadata = (
         ujson.loads((directory / ".zmetadata").read_text())
@@ -486,6 +494,7 @@ def test_write_same_parquet_as_kerchunk_library(tmp_path):
 
 
 @pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
+@requires_arro3_io
 def test_parse_inline_refs_parquet(tmp_path, local_registry):
     expected_bytes = b"\x01\x02\x03\x04\x05\x06\x07\x08"
     refs = _refs_with_one_inlined_one_virtual("base64:" + "AQIDBAUGBwg=")

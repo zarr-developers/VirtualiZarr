@@ -12,7 +12,7 @@ from zarr.core.metadata.v2 import ArrayV2Metadata
 from virtualizarr.manifests import ChunkManifest, ManifestArray
 from virtualizarr.manifests.utils import create_v3_array_metadata
 from virtualizarr.parsers import KerchunkJSONParser, KerchunkParquetParser
-from virtualizarr.tests import requires_fastparquet
+from virtualizarr.tests import requires_arro3_io, requires_fastparquet
 from virtualizarr.utils import convert_v3_to_v2_metadata, kerchunk_refs_as_json
 from virtualizarr.writers.kerchunk import kerchunk_refs_to_parquet
 
@@ -224,6 +224,7 @@ class TestAccessor:
         }
 
     @requires_fastparquet
+    @requires_arro3_io
     def test_write_inlined_chunks_roundtrip_parquet(self, tmp_path, array_v3_metadata):
         # As above but via the parquet serialization.
         inlined = b"\x01\x02\x03\x04\x05\x06\x07\x08"
@@ -259,6 +260,7 @@ class TestAccessor:
         }
 
     @requires_fastparquet
+    @requires_arro3_io
     def test_accessor_to_kerchunk_parquet(self, tmp_path, array_v3_metadata):
         import ujson
 
@@ -301,6 +303,7 @@ class TestAccessor:
         }
 
     @requires_fastparquet
+    @requires_arro3_io
     @pytest.mark.parametrize("categorical_threshold", [0, 10])
     def test_parquet_missing_chunks(
         self, tmp_path, array_v3_metadata, categorical_threshold
@@ -326,14 +329,13 @@ class TestAccessor:
 
         files = sorted((filepath / "a").iterdir())
         assert [f.name for f in files] == ["refs.0.parq", "refs.1.parq", "refs.3.parq"]
-        paths = pd.read_parquet(files[0], engine="fastparquet")["path"]
-        assert (paths.dtype == "category") == (categorical_threshold == 0)
 
         registry = ObjectStoreRegistry({"file://": LocalStore()})
         manifeststore = KerchunkParquetParser()(str(filepath), registry=registry)
         assert manifeststore._group.arrays["a"].manifest.dict() == entries
 
     @requires_fastparquet
+    @requires_arro3_io
     def test_parquet_scalars(self, tmp_path, array_v3_metadata):
         entry = {"path": "file:///foo.nc", "offset": 100, "length": 4}
         arr = ManifestArray(
@@ -357,6 +359,7 @@ class TestAccessor:
         assert raw[0] == loaded.tobytes()
 
     @requires_fastparquet
+    @requires_arro3_io
     def test_parquet_name_like_metadata(self, tmp_path, array_v3_metadata):
         """The names of metadata, such as ``.zarray``, also start with ``.z``."""
         entries = {"0": {"path": "file:///foo.nc", "offset": 100, "length": 8}}
@@ -373,6 +376,7 @@ class TestAccessor:
         assert manifeststore._group.arrays["wind.z"].manifest.dict() == entries
 
     @requires_fastparquet
+    @requires_arro3_io
     def test_parquet_replaces_directory(self, tmp_path, array_v3_metadata):
         def write(name: str) -> None:
             arr = ManifestArray(
@@ -390,13 +394,29 @@ class TestAccessor:
             "new",
         }
 
-    def test_parquet_keeps_directory_if_missing_fastparquet(
-        self, tmp_path, monkeypatch
-    ):
+    @requires_arro3_io
+    def test_parquet_deletes_nothing_else(self, tmp_path, monkeypatch):
+        data = tmp_path / "data" / "foo.nc"
+        data.parent.mkdir()
+        data.touch()
+        directory = tmp_path / "refs"
+        directory.mkdir()
+        (directory / "link").symlink_to(data.parent)
+
+        kerchunk_refs_to_parquet({"version": 1, "refs": {}}, str(directory))
+        assert [path.name for path in directory.iterdir()] == [".zmetadata"]
+        assert data.exists()
+
+        monkeypatch.chdir(directory)
+        with pytest.raises(ValueError, match="holds the current directory"):
+            kerchunk_refs_to_parquet({"version": 1, "refs": {}}, str(tmp_path))
+        assert data.exists()
+
+    def test_parquet_keeps_directory_if_missing_arro3_io(self, tmp_path, monkeypatch):
         old_file = tmp_path / ".zmetadata"
         old_file.touch()
-        monkeypatch.setitem(sys.modules, "fastparquet", None)
-        with pytest.raises(ImportError):
+        monkeypatch.setitem(sys.modules, "arro3.io", None)
+        with pytest.raises(ImportError, match="arro3.io"):
             kerchunk_refs_to_parquet({"version": 1, "refs": {}}, str(tmp_path))
         assert old_file.exists()
 
@@ -542,6 +562,7 @@ class TestAccessorZarrV3:
         assert manifeststore._group.metadata.attributes == {"title": "t"}
 
     @requires_fastparquet
+    @requires_arro3_io
     def test_parquet_not_supported(self, tmp_path, array_v3_metadata):
         manifest = ChunkManifest(
             entries={"0.0": dict(path="file:///test.nc", offset=6144, length=48)}

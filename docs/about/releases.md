@@ -4,8 +4,9 @@
 
 ### New Features
 
-- `to_kerchunk(format="parquet")` no longer requires the `kerchunk` library, so the `kerchunk` extra now installs
-  everything it needs. The references it writes are the same as before.
+- `to_kerchunk(format="parquet")` no longer requires the `kerchunk` library. It writes the same references with
+  `arro3-io`, which the `kerchunk` extra now installs instead of `fastparquet` and `pandas`. Opening them with
+  `engine="kerchunk"` still requires `fastparquet`, so install that yourself if you do.
   Part of [#1099](https://github.com/zarr-developers/VirtualiZarr/issues/1099).
   By [Tom Nicholas](https://github.com/TomNicholas).
 - `ManifestArray` can be transposed, with `.transpose()`, `.T`, `np.transpose` or `np.permute_dims`, so

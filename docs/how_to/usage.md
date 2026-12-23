@@ -530,7 +530,7 @@ In that case the references can instead be stored as parquet.
 combined_vds.vz.to_kerchunk('output/combined.parquet', format='parquet')
 ```
 
-And again we can read these references using the "kerchunk" backend
+And again we can read these references using the "kerchunk" backend, which needs `fastparquet` for this.
 
 ```python
 combined_ds = xr.open_dataset('output/combined.parquet', engine="kerchunk")
