@@ -16,9 +16,25 @@
   ([#163](https://github.com/zarr-developers/VirtualiZarr/issues/163),
   [#872](https://github.com/zarr-developers/VirtualiZarr/issues/872)).
   By [Ben Dichter](https://github.com/bendichter).
+- `HDF4Parser` now reads HDF4 files itself instead of going through `kerchunk.hdf4.HDF4ToZarr`, so virtualizing an
+  HDF4 file no longer requires `kerchunk`. It reads through the `ObjectStoreRegistry` like every other native parser,
+  rather than opening the file with fsspec. It also supports uncompressed arrays, text arrays, and arrays with more than
+  two dimensions or an unlimited one, all of which used to raise an error.
+  Part of [#1099](https://github.com/zarr-developers/VirtualiZarr/issues/1099).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Breaking changes
 
+- `HDF4Parser` no longer accepts a `reader_options` argument. It configured kerchunk's fsspec backend, which the parser
+  no longer uses; storage configuration belongs to the `ObjectStoreRegistry` passed to the parser.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- The `hdf4` extra has been removed. The HDF4 parser now needs nothing beyond virtualizarr's core dependencies, so
+  install plain `virtualizarr` instead.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDF4Parser` now raises a `ValueError` for files without arrays, such as those that hold only raster images or tables,
+  and for arrays whose compression it doesn't support. Before, some of those files gave an empty store, and the arrays
+  only failed when read.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `KerchunkParquetParser` no longer accepts `reader_options`. It now reads the references through the
   `ObjectStoreRegistry` it is given, as `KerchunkJSONParser` does, so register a store that covers the references as well
   as the data they point to. The `kerchunk_parquet` extra now only adds `arro3-io`, instead of `fastparquet` and
@@ -27,6 +43,11 @@
 
 ### Bug fixes
 
+- `HDF4Parser` now returns the right values for floating-point arrays and attributes. They were read with the wrong
+  byte order, so for example the latitudes and longitudes in MOD05_L2 files were silently wrong. It also no longer cuts
+  attributes that hold several values, such as `valid_range`, to the first one, drops arrays that share their name with
+  another, or returns 0 instead of the fill value for data that was never written.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Passing `loadable_variables=[]` no longer reads any chunks. Previously the dimension coordinates were still read and
   decoded, and then thrown away.
   By [Tom Nicholas](https://github.com/TomNicholas).
