@@ -10,33 +10,39 @@ from virtualizarr.tests import (
     requires_imagecodecs,
 )
 from virtualizarr.tests.test_integration import roundtrip_as_in_memory_icechunk
-from virtualizarr.tests.utils import manifest_store_from_hdf_url, open_manifest_store
+from virtualizarr.tests.utils import open_manifest_store
 
 
 @requires_hdf5plugin
 @requires_imagecodecs
 class TestIntegration:
-    def test_filters_h5netcdf_roundtrip(self, filter_encoded_roundtrip_hdf5_file):
+    def test_filters_h5netcdf_roundtrip(
+        self, filter_encoded_roundtrip_hdf5_file, local_registry
+    ):
         filepath = filter_encoded_roundtrip_hdf5_file
-        manifest_store = manifest_store_from_hdf_url(f"file://{filepath}")
+        manifest_store = HDFParser()(f"file://{filepath}", registry=local_registry)
         with (
             xr.open_dataset(filepath, decode_times=True) as ds,
             open_manifest_store(manifest_store, decode_times=True) as roundtrip,
         ):
             xrt.assert_allclose(ds, roundtrip)
 
-    def test_filters_netcdf4_roundtrip(self, filter_encoded_roundtrip_netcdf4_file):
+    def test_filters_netcdf4_roundtrip(
+        self, filter_encoded_roundtrip_netcdf4_file, local_registry
+    ):
         filepath = filter_encoded_roundtrip_netcdf4_file["filepath"]
-        manifest_store = manifest_store_from_hdf_url(f"file://{filepath}")
+        manifest_store = HDFParser()(f"file://{filepath}", registry=local_registry)
         with (
             xr.open_dataset(filepath) as ds,
             open_manifest_store(manifest_store) as roundtrip,
         ):
             xrt.assert_equal(ds, roundtrip)
 
-    def test_filter_and_cf_roundtrip(self, filter_and_cf_roundtrip_hdf5_file):
+    def test_filter_and_cf_roundtrip(
+        self, filter_and_cf_roundtrip_hdf5_file, local_registry
+    ):
         filepath = filter_and_cf_roundtrip_hdf5_file
-        manifest_store = manifest_store_from_hdf_url(f"file://{filepath}")
+        manifest_store = HDFParser()(f"file://{filepath}", registry=local_registry)
         with (
             xr.open_dataset(filepath) as ds,
             open_manifest_store(manifest_store) as roundtrip,
@@ -47,8 +53,8 @@ class TestIntegration:
                 == roundtrip["temperature"].encoding["_FillValue"]
             )
 
-    def test_non_coord_dim_roundtrip(self, non_coord_dim):
-        manifest_store = manifest_store_from_hdf_url(f"file://{non_coord_dim}")
+    def test_non_coord_dim_roundtrip(self, non_coord_dim, local_registry):
+        manifest_store = HDFParser()(f"file://{non_coord_dim}", registry=local_registry)
         with (
             xr.open_dataset(non_coord_dim) as ds,
             open_manifest_store(manifest_store) as roundtrip,
