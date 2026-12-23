@@ -24,10 +24,10 @@ dependencies = [
     "xarray>=2025.06.0",  # first version compatible with zarr 3.1.x fill value dtype handling
     "numpy>=2.1.0",  # first version with Python 3.13 wheels
     "universal-pathlib",
-    "numcodecs>=0.15.1",
+    "numcodecs>=0.18.0",
     "ujson",
     "packaging",
-    "zarr>=3.1.6",  # earlier versions mis-list nested group contents, silently dropping arrays (zarr-python#3657)
+    "zarr>=3.5.0",
     "obstore>=0.7.0",
     "obspec_utils>=0.9.0",
 ]
@@ -193,9 +193,13 @@ install-upstream-overrides = { cmd = "pip install --upgrade --no-deps -r ci/upst
 [tool.pixi.feature.minimum-versions.dependencies]
 xarray = "==2025.6.0"
 numpy = "==2.1.0"
-numcodecs = "==0.15.1"
-zarr = "==3.1.6"
 obstore = "==0.7.0"
+
+# These come from PyPI because new releases reach conda-forge later. icechunk is here too,
+# because its conda package would pull in zarr and numcodecs from conda-forge.
+[tool.pixi.feature.minimum-versions.pypi-dependencies]
+numcodecs = "==0.18.0"
+zarr = "==3.5.0"
 icechunk = "==2.0.3"
 
 # Define commands to run within the test environments

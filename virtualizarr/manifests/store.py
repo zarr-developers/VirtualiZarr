@@ -435,6 +435,10 @@ def _transform_byte_range(
     Convert an incoming byte_range which assumes one chunk per file to a
     virtual byte range that accounts for the location of a chunk within a file.
     """
+    # Manifests store offsets as uint64, and numpy turns uint64 + int64 into a float
+    chunk_start = int(chunk_start)
+    chunk_end_exclusive = int(chunk_end_exclusive)
+
     if byte_range is None:
         byte_range = RangeByteRequest(chunk_start, chunk_end_exclusive)
     elif isinstance(byte_range, RangeByteRequest):
