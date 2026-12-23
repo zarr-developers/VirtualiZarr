@@ -40,6 +40,9 @@
   as the data they point to. The `kerchunk_parquet` extra now only adds `arro3-io`, instead of `fastparquet` and
   `virtualizarr[remote]`.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- Minimum required version of Zarr-Python is now `3.5.0` (previously `3.1.6`), and minimum required version of
+  numcodecs is now `0.18.0` (previously `0.15.1`).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Bug fixes
 
@@ -50,6 +53,10 @@
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Passing `loadable_variables=[]` no longer reads any chunks. Previously the dimension coordinates were still read and
   decoded, and then thrown away.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- Partial reads of virtual chunks through the `ManifestStore` now work when Zarr-Python requests a byte range using
+  numpy integers, as it can from version 3.5.0. Previously the position in the file became a float, which older
+  versions of obstore reject with a `TypeError`.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Variables passed as `loadable_variables` are no longer read in full while building the virtual dataset.
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
@@ -72,6 +79,23 @@
   under a `c` prefix, so the manifest silently came back empty.
   Closes [#1175](https://github.com/zarr-developers/VirtualiZarr/issues/1175).
   By [Robert Banick](https://github.com/rbanick).
+- `ManifestStore.get` now returns `None` for keys that don't exist, instead of the closest parent node,
+  so opening a missing group or array raises `GroupNotFoundError` / `ArrayNotFoundError`.
+  Closes [#1181](https://github.com/zarr-developers/VirtualiZarr/issues/1181),
+  fixed in [#1184](https://github.com/zarr-developers/VirtualiZarr/pull/1184).
+  By [Selman Özleyen](https://github.com/selmanozleyen).
+- Sub-chunk slicing of uncompressed arrays now applies along the first axis, in storage order, whose chunk length
+  is greater than 1, rather than only axis 0. Arrays with one time step per chunk, such as NetCDF-3 files with a
+  `(1, level, y, x)` chunk, can now be sliced along `level` without loading data.
+  Closes [#1167](https://github.com/zarr-developers/VirtualiZarr/issues/1167).
+  By [Rich Signell](https://github.com/rsignell).
+- `to_kerchunk` no longer silently drops array-to-bytes codecs other than `bytes`, such as a custom codec from a
+  third-party parser, when writing Zarr format 2 metadata (the default). Such a codec is now written into the
+  `.zarray` filters, in pipeline order. A codec that numcodecs has no equivalent for, such as the FITS ASCII table
+  codec or sharding, now raises a `ValueError` that suggests `zarr_format=3`, rather than producing references whose
+  chunks can't be decoded.
+  Closes [#770](https://github.com/zarr-developers/VirtualiZarr/issues/770).
+  By [maoji-y](https://github.com/maoji-y).
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
   By [Tom Nicholas](https://github.com/TomNicholas).
@@ -82,6 +106,8 @@
   By [Tom Nicholas](https://github.com/TomNicholas).
 - `ENVIParser` now reads long header lines in time proportional to their length, where a line of many spaces could
   previously take seconds or more.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDF4Parser` now raises a `ValueError` for malformed files whose blocks form a loop, instead of never finishing.
   By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Documentation
