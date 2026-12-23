@@ -169,12 +169,12 @@ def convert_v3_to_v2_metadata(
         if not isinstance(codec, BytesCodec)
     ]
     # TODO: Remove convert_v3_to_v2_metadata and always encode V3 metadata.
-    # This logic is based on the (default) Bytes codec's endian property,
-    # but other codec pipelines could store endianness elsewhere.
+    # We dropped the bytes codec above, so the dtype has to say if the data is big-endian.
+    # We kept all the other codecs, so they still deal with byte order themselves.
     big_endian = any(
         _codec_endian(codec) == "big"
         for codec in v3_metadata.codecs
-        if isinstance(codec, ArrayBytesCodec)
+        if isinstance(codec, BytesCodec)
     )
     if big_endian:
         na_dtype = v3_metadata.data_type.to_native_dtype().newbyteorder(">")

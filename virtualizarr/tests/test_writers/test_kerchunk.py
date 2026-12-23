@@ -1,5 +1,5 @@
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numcodecs
 import numpy as np
@@ -751,6 +751,23 @@ def test_write_custom_array_bytes_codec_readable():
     fs = fsspec.filesystem("reference", fo=refs)
     zarr_arr = zarr.open_array(fs.get_mapper("a"), mode="r", zarr_format=2)
     np.testing.assert_array_equal(zarr_arr[:], values)
+
+
+def test_convert_v3_to_v2_metadata_custom_codec_keeps_its_own_byte_order():
+    # This codec reads big-endian data and returns normal little-endian numbers.
+    # So the dtype must stay little-endian, or the numbers would be read wrongly.
+    @dataclass(frozen=True)
+    class BigEndianCodec(_TextCodec):
+        endian: str = "big"
+
+    metadata = create_v3_array_metadata(
+        shape=(4,), chunk_shape=(4,), data_type=np.dtype("<i8"), codecs=[]
+    )
+    v2_metadata = convert_v3_to_v2_metadata(
+        replace(metadata, codecs=(BigEndianCodec(),))
+    )
+    assert v2_metadata.filters == (_TextNumcodec(),)
+    assert v2_metadata.dtype.to_native_dtype() == np.dtype("<i8")
 
 
 def test_convert_v3_to_v2_metadata_raises_for_codec_without_numcodec():
