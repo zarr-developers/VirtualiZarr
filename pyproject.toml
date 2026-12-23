@@ -264,7 +264,6 @@ module = [
     "gribberish.*",
     "s3fs.*",
     "h5py",
-    "kerchunk.*",
     "minio",
     "numcodecs.*",
     "pyhdf.*",
