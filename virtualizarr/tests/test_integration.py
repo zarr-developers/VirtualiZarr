@@ -1,12 +1,14 @@
+import base64
 from collections.abc import Mapping
 from os.path import relpath
 from pathlib import Path
-from typing import Any, Callable, Concatenate, TypeAlias
+from typing import Any, Callable, Concatenate, Literal, TypeAlias
 
 import numpy as np
 import pytest
 import xarray as xr
 import xarray.testing as xrt
+import zarr
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import LocalStore, from_url
 
@@ -18,18 +20,26 @@ from virtualizarr.manifests import (
     ManifestStore,
 )
 from virtualizarr.manifests.utils import create_v3_array_metadata
-from virtualizarr.parsers import HDFParser, NetCDF3Parser, ZarrParser
+from virtualizarr.parsers import (
+    HDFParser,
+    KerchunkJSONParser,
+    KerchunkParquetParser,
+    NetCDF3Parser,
+    ZarrParser,
+)
 from virtualizarr.parsers.kerchunk.translator import manifestgroup_from_kerchunk_refs
 from virtualizarr.tests import (
     has_fastparquet,
     has_icechunk,
     has_kerchunk,
     requires_icechunk,
-    requires_kerchunk,
     requires_network,
     slow_test,
 )
-from virtualizarr.tests.utils import PYTEST_TMP_DIRECTORY_URL_PREFIX
+from virtualizarr.tests.utils import (
+    PYTEST_TMP_DIRECTORY_URL_PREFIX,
+    open_manifest_store,
+)
 
 icechunk = pytest.importorskip("icechunk")
 
@@ -68,30 +78,10 @@ def test_kerchunk_roundtrip_in_memory_no_concat(array_v3_metadata):
     xrt.assert_equal(roundtrip, vds)
 
 
-@requires_kerchunk
-@pytest.mark.parametrize(
-    "inline_threshold, vars_to_inline",
-    [
-        (5e2, ["lat", "lon"]),
-        (5e4, ["lat", "lon", "time"]),
-        pytest.param(
-            5e7,
-            ["lat", "lon", "time", "air"],
-            marks=pytest.mark.skip(reason="slow"),
-        ),
-    ],
-)
+@pytest.mark.parametrize("vars_to_inline", [["lat", "lon"], ["lat", "lon", "time"]])
 def test_numpy_arrays_to_inlined_kerchunk_refs(
-    netcdf4_file, inline_threshold, vars_to_inline, local_registry
+    netcdf4_file, vars_to_inline, local_registry
 ):
-    from kerchunk.hdf import SingleHdf5ToZarr
-
-    # inline_threshold is chosen to test inlining only the variables listed in vars_to_inline
-    expected = SingleHdf5ToZarr(
-        netcdf4_file, inline_threshold=int(inline_threshold)
-    ).translate()
-
-    # loading the variables should produce same result as inlining them using kerchunk
     parser = HDFParser()
     with open_virtual_dataset(
         url=netcdf4_file,
@@ -99,64 +89,65 @@ def test_numpy_arrays_to_inlined_kerchunk_refs(
         parser=parser,
         loadable_variables=vars_to_inline,
     ) as vds:
-        refs = vds.vz.to_kerchunk(format="dict")
+        refs = vds.vz.to_kerchunk(format="dict")["refs"]
 
-        # TODO I would just compare the entire dicts but kerchunk returns inconsistent results - see https://github.com/zarr-developers/VirtualiZarr/pull/73#issuecomment-2040931202
-        # assert refs == expected
-        assert refs["refs"]["air/0.0.0"] == expected["refs"]["air/0.0.0"]
-        assert refs["refs"]["lon/0"] == expected["refs"]["lon/0"]
-        assert refs["refs"]["lat/0"] == expected["refs"]["lat/0"]
-        assert refs["refs"]["time/0"] == expected["refs"]["time/0"]
+    manifest_store = parser(url=f"file://{netcdf4_file}", registry=local_registry)
+    chunk_keys = {"air": "0.0.0", "lat": "0", "lon": "0", "time": "0"}
+    for name, chunk_key in chunk_keys.items():
+        if name in vars_to_inline:
+            # loading and re-encoding a variable should give back the values in the file
+            values = zarr.open_array(manifest_store, path=name, mode="r")[:]
+            expected = "base64:" + base64.b64encode(values.tobytes()).decode()
+        else:
+            entry = manifest_store._group.arrays[name].manifest.dict()[chunk_key]
+            expected = [netcdf4_file, entry["offset"], entry["length"]]
+        assert refs[f"{name}/{chunk_key}"] == expected
 
 
-def roundtrip_as_kerchunk_dict(vds: xr.Dataset, tmpdir, **kwargs):
+def roundtrip_as_kerchunk_dict(
+    vds: xr.Dataset, tmp_path: Path, zarr_format: Literal[2, 3] = 2, **kwargs
+):
     # write those references to an in-memory kerchunk-formatted references dictionary
-    ds_refs = vds.vz.to_kerchunk(format="dict")
+    ds_refs = vds.vz.to_kerchunk(format="dict", zarr_format=zarr_format)
 
-    # use fsspec to read the dataset from the kerchunk references dict
-    return xr.open_dataset(ds_refs, engine="kerchunk", **kwargs)
-
-
-def roundtrip_as_kerchunk_json(vds: xr.Dataset, tmpdir, **kwargs):
-    # write those references to disk as kerchunk references format
-    vds.vz.to_kerchunk(f"{tmpdir}/refs.json", format="json")
-
-    # use fsspec to read the dataset from disk via the kerchunk references
-    return xr.open_dataset(f"{tmpdir}/refs.json", engine="kerchunk", **kwargs)
-
-
-def roundtrip_as_kerchunk_dict_zarr_v3(vds: xr.Dataset, tmpdir, **kwargs):
-    from kerchunk.utils import refs_as_store
-
-    # write those references to an in-memory kerchunk-formatted references dictionary, with Zarr format 3 metadata
-    ds_refs = vds.vz.to_kerchunk(format="dict", zarr_format=3)
-
-    # kerchunk's xarray backend only opens Zarr format 2 references, so open the reference filesystem as a zarr store
-    return xr.open_zarr(
-        refs_as_store(ds_refs), zarr_format=3, consolidated=False, **kwargs
+    # read the dataset from the kerchunk references dict
+    manifest_store = ManifestStore(
+        group=manifestgroup_from_kerchunk_refs(ds_refs),
+        registry=ObjectStoreRegistry({"file://": LocalStore()}),
     )
+    return open_manifest_store(manifest_store, **kwargs)
 
 
-def roundtrip_as_kerchunk_json_zarr_v3(vds: xr.Dataset, tmpdir, **kwargs):
-    from kerchunk.utils import refs_as_store
-
-    # write those references to disk as kerchunk references format, with Zarr format 3 metadata
-    vds.vz.to_kerchunk(f"{tmpdir}/refs.json", format="json", zarr_format=3)
-
-    return xr.open_zarr(
-        refs_as_store(f"{tmpdir}/refs.json"),
-        zarr_format=3,
-        consolidated=False,
-        **kwargs,
-    )
-
-
-def roundtrip_as_kerchunk_parquet(vds: xr.Dataset, tmpdir, **kwargs):
+def roundtrip_as_kerchunk_json(
+    vds: xr.Dataset, tmp_path: Path, zarr_format: Literal[2, 3] = 2, **kwargs
+):
     # write those references to disk as kerchunk references format
-    vds.vz.to_kerchunk(f"{tmpdir}/refs.parquet", format="parquet")
+    refs_path = tmp_path / "refs.json"
+    vds.vz.to_kerchunk(refs_path, format="json", zarr_format=zarr_format)
 
-    # use fsspec to read the dataset from disk via the kerchunk references
-    return xr.open_dataset(f"{tmpdir}/refs.parquet", engine="kerchunk", **kwargs)
+    # read the dataset from disk via the kerchunk references
+    registry = ObjectStoreRegistry({"file://": LocalStore()})
+    manifest_store = KerchunkJSONParser()(refs_path.as_uri(), registry=registry)
+    return open_manifest_store(manifest_store, **kwargs)
+
+
+def roundtrip_as_kerchunk_dict_zarr_v3(vds: xr.Dataset, tmp_path: Path, **kwargs):
+    return roundtrip_as_kerchunk_dict(vds, tmp_path, zarr_format=3, **kwargs)
+
+
+def roundtrip_as_kerchunk_json_zarr_v3(vds: xr.Dataset, tmp_path: Path, **kwargs):
+    return roundtrip_as_kerchunk_json(vds, tmp_path, zarr_format=3, **kwargs)
+
+
+def roundtrip_as_kerchunk_parquet(vds: xr.Dataset, tmp_path: Path, **kwargs):
+    # write those references to disk as kerchunk references format
+    refs_path = tmp_path / "refs.parquet"
+    vds.vz.to_kerchunk(refs_path, format="parquet")
+
+    # read the dataset from disk via the kerchunk references
+    registry = ObjectStoreRegistry({"file://": LocalStore()})
+    manifest_store = KerchunkParquetParser()(str(refs_path), registry=registry)
+    return open_manifest_store(manifest_store, **kwargs)
 
 
 def roundtrip_as_in_memory_icechunk(
@@ -208,16 +199,10 @@ def roundtrip_as_in_memory_icechunk(
 @pytest.mark.parametrize(
     "roundtrip_func",
     [
-        *(
-            [
-                roundtrip_as_kerchunk_dict,
-                roundtrip_as_kerchunk_json,
-                roundtrip_as_kerchunk_dict_zarr_v3,
-                roundtrip_as_kerchunk_json_zarr_v3,
-            ]
-            if has_kerchunk
-            else []
-        ),
+        roundtrip_as_kerchunk_dict,
+        roundtrip_as_kerchunk_json,
+        roundtrip_as_kerchunk_dict_zarr_v3,
+        roundtrip_as_kerchunk_json_zarr_v3,
         *([roundtrip_as_kerchunk_parquet] if has_kerchunk and has_fastparquet else []),
         *([roundtrip_as_in_memory_icechunk] if has_icechunk else []),
     ],
@@ -260,7 +245,7 @@ class TestRoundtrip:
             # save it to disk as netCDF (in temporary directory)
             ds.to_netcdf(air_nc_path)
             parser = HDFParser()
-            # use open_dataset_via_kerchunk to read it as references
+            # open it as references
             with open_virtual_dataset(
                 url=air_nc_path, registry=local_registry, parser=parser
             ) as vds:
@@ -298,7 +283,7 @@ class TestRoundtrip:
             ds1.to_netcdf(air1_nc_path)
             ds2.to_netcdf(air2_nc_path)
 
-            # use open_dataset_via_kerchunk to read it as references
+            # open it as references
             parser = HDFParser()
             with (
                 open_virtual_dataset(
@@ -371,44 +356,32 @@ class TestRoundtrip:
             for coord in ds.coords:
                 assert ds.coords[coord].attrs == roundtrip.coords[coord].attrs
 
-    def test_datetime64_dtype_fill_value(
-        self, tmpdir, roundtrip_func, array_v3_metadata
-    ):
-        if roundtrip_func in (
-            roundtrip_as_in_memory_icechunk,
-            roundtrip_as_kerchunk_dict_zarr_v3,
-            roundtrip_as_kerchunk_json_zarr_v3,
-        ):
-            # applies whenever xarray reads Zarr format 3 metadata
-            pytest.xfail(reason="xarray can't decode the ns datetime fill_value")
 
-        chunks_dict = {
-            "0.0.0": {"path": "/foo.nc", "offset": 100, "length": 100},
-        }
-        manifest = ChunkManifest(entries=chunks_dict)
-        chunks = (1, 1, 1)
-        shape = (1, 1, 1)
-        metadata = array_v3_metadata(
-            shape=shape,
-            chunks=chunks,
-            codecs=[ARRAYBYTES_CODEC, ZLIB_CODEC],
-            data_type=np.dtype("M8[ns]"),
-        )
-        marr1 = ManifestArray(metadata=metadata, chunkmanifest=manifest)
-        vds = xr.Dataset(
-            {
-                "a": xr.DataArray(
-                    marr1,
-                    attrs={
-                        "_FillValue": np.datetime64("1970-01-01T00:00:00.000000000")
-                    },
-                )
-            }
-        )
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_datetime64_dtype_fill_value(array_v3_metadata, zarr_format):
+    fill_value = np.datetime64("1970-01-01T00:00:00.000000000")
+    chunks_dict = {
+        "0.0.0": {"path": "/foo.nc", "offset": 100, "length": 100},
+    }
+    manifest = ChunkManifest(entries=chunks_dict)
+    chunks = (1, 1, 1)
+    shape = (1, 1, 1)
+    metadata = array_v3_metadata(
+        shape=shape,
+        chunks=chunks,
+        codecs=[ARRAYBYTES_CODEC, ZLIB_CODEC],
+        data_type=np.dtype("M8[ns]"),
+    )
+    marr1 = ManifestArray(metadata=metadata, chunkmanifest=manifest)
+    vds = xr.Dataset({"a": xr.DataArray(marr1, attrs={"_FillValue": fill_value})})
 
-        roundtrip = roundtrip_func(vds, tmpdir)
+    ds_refs = vds.vz.to_kerchunk(format="dict", zarr_format=zarr_format)
+    manifest_store = ManifestStore(group=manifestgroup_from_kerchunk_refs(ds_refs))
 
-        assert roundtrip.a.attrs == vds.a.attrs
+    # xarray can't decode a datetime64 _FillValue attribute from Zarr format 3, so use zarr
+    roundtrip = zarr.open_array(manifest_store, path="a", mode="r")
+    assert roundtrip.dtype == np.dtype("M8[ns]")
+    assert roundtrip.fill_value == fill_value
 
 
 @pytest.mark.parametrize(
@@ -437,7 +410,7 @@ def test_datatree_roundtrip(
         ds1.to_netcdf(air1_nc_path)
         ds2.to_netcdf(air2_nc_path)
         parser = HDFParser()
-        # use open_dataset_via_kerchunk to read it as references
+        # open them as references
         with (
             open_virtual_dataset(
                 url=air1_nc_path,
@@ -556,7 +529,6 @@ class TestPathsToURLs:
             assert path == expected_path
 
 
-@requires_kerchunk
 @requires_network
 @slow_test
 def test_roundtrip_dataset_with_multiple_compressors():
@@ -569,21 +541,12 @@ def test_roundtrip_dataset_with_multiple_compressors():
     url = f"{bucket}/{path}"
     store = from_url(bucket, region="us-west-2", skip_signature=True)
     registry = ObjectStoreRegistry({bucket: store})
-    parser = HDFParser()
-    vds = open_virtual_dataset(
-        url=url, parser=parser, registry=registry, loadable_variables=[]
-    )
+    manifest_store = HDFParser()(url=url, registry=registry)
 
-    ds_refs = vds.vz.to_kerchunk(format="dict")
     fs = s3fs.S3FileSystem(anon=True)
     with (
         xr.open_dataset(fs.open(url), engine="h5netcdf", decode_times=True) as expected,
-        xr.open_dataset(
-            ds_refs,
-            decode_times=True,
-            engine="kerchunk",
-            storage_options={"remote_options": {"anon": True}},
-        ) as observed,
+        open_manifest_store(manifest_store, decode_times=True) as observed,
     ):
         xr.testing.assert_allclose(expected, observed)
 
