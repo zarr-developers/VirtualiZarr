@@ -156,8 +156,8 @@ class _VirtualiZarrDatasetAccessor:
     @overload
     def to_kerchunk(
         self,
-        filepath: None,
-        format: Literal["dict"],
+        filepath: None = None,
+        format: Literal["dict"] = "dict",
         *,
         zarr_format: Literal[2, 3] = 2,
     ) -> KerchunkStoreRefs: ...
