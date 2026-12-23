@@ -70,10 +70,7 @@ grib = [
 ]
 
 # for reading references in Kerchunk's Parquet format
-kerchunk_parquet = [
-   "virtualizarr[remote]",
-   "fastparquet",
-]
+kerchunk_parquet = ["arro3-io"]
 
 all_parsers = [
     "virtualizarr[hdf]",

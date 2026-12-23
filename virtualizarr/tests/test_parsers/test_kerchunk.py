@@ -1,3 +1,5 @@
+import base64
+import sys
 from pathlib import Path
 from typing import Any, Callable, Generator, Optional
 
@@ -8,6 +10,7 @@ import ujson
 import xarray as xr
 import xarray.testing as xrt
 from obspec_utils.registry import ObjectStoreRegistry
+from xarray.backends.zarr import FillValueCoder
 
 from virtualizarr.manifests import (
     ChunkManifest,
@@ -15,7 +18,13 @@ from virtualizarr.manifests import (
     ManifestStore,
 )
 from virtualizarr.parsers import KerchunkJSONParser, KerchunkParquetParser
-from virtualizarr.tests import has_fastparquet, requires_kerchunk
+from virtualizarr.tests import (
+    has_arro3_io,
+    has_fastparquet,
+    requires_arro3_io,
+    requires_fastparquet,
+    requires_kerchunk,
+)
 from virtualizarr.xarray import open_virtual_dataset
 
 
@@ -142,6 +151,39 @@ def test_empty_chunk_manifest(refs_file_factory, local_registry):
         assert vds["a"].data.metadata.chunks == (50, 100)
 
 
+@pytest.mark.parametrize(
+    "fill_value_attr",
+    [-9999.0, FillValueCoder.encode(-9999.0, np.dtype("<f4"))],
+    ids=["plain", "encoded"],
+)
+def test_float_fill_value_attribute(refs_file_factory, local_registry, fill_value_attr):
+    # regression test for GH issue #989
+    values = np.array([1.0, -9999.0], dtype="<f4")
+    zarray = {
+        "chunks": [2],
+        "compressor": None,
+        "dtype": "<f4",
+        "fill_value": None,
+        "filters": None,
+        "order": "C",
+        "shape": [2],
+        "zarr_format": 2,
+    }
+    zattrs = {"_ARRAY_DIMENSIONS": ["x"], "_FillValue": fill_value_attr}
+    refs_file = refs_file_factory(
+        zarray=ujson.dumps(zarray),
+        zattrs=ujson.dumps(zattrs),
+        chunks={"a/0": "base64:" + base64.b64encode(values.tobytes()).decode()},
+    )
+    with open_virtual_dataset(
+        url=refs_file,
+        registry=local_registry,
+        parser=KerchunkJSONParser(),
+        loadable_variables=["a"],
+    ) as vds:
+        np.testing.assert_array_equal(vds["a"], [1.0, np.nan])
+
+
 def test_null_chunk_reference_treated_as_missing():
     """Test that a kerchunk chunk reference containing NaN (from JSON null) is treated as missing."""
     from virtualizarr.parsers.kerchunk.translator import chunkentry_from_kerchunk
@@ -157,6 +199,7 @@ def test_null_chunk_reference_treated_as_missing():
 
 @requires_kerchunk
 @pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
+@requires_arro3_io
 def test_kerchunk_parquet_sparse_array(tmp_path, local_registry):
     """
     Integration test: kerchunk parquet with sparse chunks (some missing) should work.
@@ -197,6 +240,67 @@ def test_kerchunk_parquet_sparse_array(tmp_path, local_registry):
         assert manifest["0.0"]["length"] == 48
         # Chunk 1.0 is not in manifest (sparse array - missing chunks omitted)
         assert "1.0" not in manifest
+
+
+@pytest.fixture
+def kerchunk_parquet_store(tmp_path, array_v3_metadata) -> obstore.store.MemoryStore:
+    """A store of Kerchunk Parquet references to an array of 6 chunks, held 2 to a file."""
+    entries = {
+        "0": {"path": "file:///test.nc", "offset": 6144, "length": 4},
+        "1": {"path": "", "offset": 0, "length": 4, "data": b"\x01\x00\x02\x00"},
+        # chunk 2 is missing, and so are both chunks of the last file
+        "3": {"path": "file:///test.nc", "offset": 6148, "length": 4},
+    }
+    marr = ManifestArray(
+        chunkmanifest=ChunkManifest(entries, shape=(6,)),
+        metadata=array_v3_metadata(
+            shape=(12,), chunks=(2,), data_type=np.dtype("int16")
+        ),
+    )
+    vds = xr.Dataset({"a": (["x"], marr)})
+    vds.vz.to_kerchunk(str(tmp_path / "refs.parquet"), format="parquet", record_size=2)
+    assert not (tmp_path / "refs.parquet" / "a" / "refs.2.parq").exists()
+
+    memory_store = obstore.store.MemoryStore()
+    for file in tmp_path.rglob("*"):
+        if file.is_file():
+            memory_store.put(str(file.relative_to(tmp_path)), file)
+    return memory_store
+
+
+@requires_kerchunk
+@requires_fastparquet
+@requires_arro3_io
+@pytest.mark.parametrize("url", ["memory:///refs.parquet", "memory:///refs.parquet/"])
+def test_kerchunk_parquet_all_kinds_of_chunk(kerchunk_parquet_store, url, monkeypatch):
+    # fastparquet writes the references, but isn't needed to read them. A None
+    # entry makes any later import of it fail.
+    monkeypatch.setitem(sys.modules, "fastparquet", None)
+    registry = ObjectStoreRegistry({"memory://": kerchunk_parquet_store})
+
+    manifeststore = KerchunkParquetParser()(url, registry=registry)
+
+    manifest = manifeststore._group._members["a"].manifest
+    assert manifest.shape_chunk_grid == (6,)
+    assert manifest._inlined == {(1,): b"\x01\x00\x02\x00"}
+    chunks = manifest.dict()
+    assert set(chunks) == {"0", "1", "3"}
+    assert chunks["0"] == {"path": "file:///test.nc", "offset": 6144, "length": 4}
+    assert chunks["3"] == {"path": "file:///test.nc", "offset": 6148, "length": 4}
+
+
+@requires_kerchunk
+@requires_fastparquet
+@requires_arro3_io
+def test_kerchunk_parquet_damaged_file(kerchunk_parquet_store):
+    """The chunks of a damaged file must not be silently treated as missing."""
+    path = "refs.parquet/a/refs.1.parq"
+    contents = bytes(kerchunk_parquet_store.get(path).bytes())
+    kerchunk_parquet_store.put(path, contents[: len(contents) // 2])
+    registry = ObjectStoreRegistry({"memory://": kerchunk_parquet_store})
+
+    with pytest.raises(ValueError, match="refs.1.parq is not a valid Parquet file"):
+        KerchunkParquetParser()("memory:///refs.parquet", registry=registry)
 
 
 def test_scalar_variable_manifest_shape(refs_file_factory, local_registry):
@@ -322,7 +426,11 @@ def test_relative_path_to_absolute_cloud_url(
 @requires_kerchunk
 @pytest.mark.parametrize(
     "reference_format",
-    ["json", "invalid", *(["parquet"] if has_fastparquet else [])],
+    [
+        "json",
+        "invalid",
+        *(["parquet"] if has_fastparquet and has_arro3_io else []),
+    ],
 )
 def test_open_virtual_dataset_existing_kerchunk_refs(
     tmp_path, netcdf4_virtual_dataset, reference_format, local_registry
@@ -435,6 +543,7 @@ def test_parse_inline_refs_json(inline_repr, expected_bytes):
 
 @requires_kerchunk
 @pytest.mark.skipif(not has_fastparquet, reason="fastparquet not installed")
+@requires_arro3_io
 def test_parse_inline_refs_parquet(tmp_path, local_registry):
     import pandas as pd
     from kerchunk.df import refs_to_dataframe

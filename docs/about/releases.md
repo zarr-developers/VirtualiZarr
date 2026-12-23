@@ -30,6 +30,11 @@
   and for arrays whose compression it doesn't support. Before, some of those files gave an empty store, and the arrays
   only failed when read.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `KerchunkParquetParser` no longer accepts `reader_options`. It now reads the references through the
+  `ObjectStoreRegistry` it is given, as `KerchunkJSONParser` does, so register a store that covers the references as well
+  as the data they point to. The `kerchunk_parquet` extra now only adds `arro3-io`, instead of `fastparquet` and
+  `virtualizarr[remote]`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Bug fixes
 
@@ -38,10 +43,17 @@
   attributes that hold several values, such as `valid_range`, to the first one, drops arrays that share their name with
   another, or returns 0 instead of the fill value for data that was never written.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- Passing `loadable_variables=[]` no longer reads any chunks. Previously the dimension coordinates were still read and
+  decoded, and then thrown away.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Variables passed as `loadable_variables` are no longer read in full while building the virtual dataset.
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
   fixed in [#1151](https://github.com/zarr-developers/VirtualiZarr/pull/1151).
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `KerchunkParquetParser` now raises a `ValueError` if one of the Parquet files is damaged. Previously the chunks listed in
+  that file were silently treated as missing. References with missing chunks can now also be opened when both pandas 3 and
+  `pyarrow` are installed.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Slicing an uncompressed virtual array within a single chunk now trims inlined chunks to the selected
   rows, as it already did for virtual chunk references. Previously the inlined chunk kept all of its
@@ -51,14 +63,32 @@
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- Kerchunk references that hold Zarr format 2 metadata can now be opened when a float variable has a plain number as
+  its `_FillValue` attribute, as `to_kerchunk` writes for loaded variables. Previously, this failed with versions of
+  xarray before 2026.12.0, for example with *"Failed to decode fill_value: expected str or bytes"*.
+  Fixes the kerchunk case of [#989](https://github.com/zarr-developers/VirtualiZarr/issues/989).
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `ENVIParser` now reads long header lines in time proportional to their length, where a line of many spaces could
+  previously take seconds or more.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Documentation
 
+- Added a [security policy](https://github.com/zarr-developers/VirtualiZarr/security/policy), which explains how to report a
+  vulnerability privately.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - New [Supported file formats](../supported_formats.md) page listing every file format VirtualiZarr can read, including formats that are another format underneath (e.g. `.h5ad` is HDF5). It links to each format's parser and package, and gives domain tags and caveats. Also adds an API reference page for `ENVIParser`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- The examples that open local files now limit the `LocalStore` to the directory that holds the files, using
+  `LocalStore(prefix=...)`. The "Local" tab of the [usage guide](../how_to/usage.md) also now defines the variables that
+  the next example needs.
   By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Internal changes
 
+- Added a roundtrip test that reads kerchunk references with fsspec, as kerchunk's xarray engine does, rather than with
+  our own parsers.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - The actions used by the GitHub Actions workflows, and the actions those use, are now pinned to commits in a
   [workflow lockfile](https://docs.github.com/actions/concepts/security/workflow-dependency-lockfiles)
   (`.github/workflows/actions.lock`), and Dependabot is configured to keep them current. A new workflow runs
