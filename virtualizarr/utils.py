@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import copy
 import importlib
-import io
 import json
 from collections.abc import Callable
 from typing import (
-    TYPE_CHECKING,
     Any,
     Generic,
     Iterable,
@@ -15,7 +13,6 @@ from typing import (
     ParamSpec,
     Sequence,
     TypeVar,
-    Union,
 )
 
 from numcodecs import get_codec
@@ -36,15 +33,6 @@ JSON = str | int | float | Mapping[str, "JSON"] | Sequence["JSON"] | None
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
 _U = TypeVar("_U")
-
-if TYPE_CHECKING:
-    import fsspec.core
-    import fsspec.spec
-
-    # See pangeo_forge_recipes.storage
-    OpenFileType = Union[
-        fsspec.core.OpenFile, fsspec.spec.AbstractBufferedFile, io.IOBase
-    ]
 
 
 def check_for_collisions(

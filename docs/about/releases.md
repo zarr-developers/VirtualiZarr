@@ -40,6 +40,10 @@
   and for arrays whose compression it doesn't support. Before, some of those files gave an empty store, and the arrays
   only failed when read.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- The `remote` extra has been removed, and `universal-pathlib` is no longer a dependency, so installing VirtualiZarr no
+  longer installs `fsspec`. Everything is read through the `ObjectStoreRegistry` instead. If your own code needs `fsspec`,
+  `s3fs`, `aiohttp` or `requests`, install them yourself.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `KerchunkParquetParser` no longer accepts `reader_options`. It now reads the references through the
   `ObjectStoreRegistry` it is given, as `KerchunkJSONParser` does, so register a store that covers the references as well
   as the data they point to. The `kerchunk_parquet` extra now only adds `arro3-io`, instead of `fastparquet` and
@@ -133,6 +137,11 @@
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `KerchunkJSONParser` and `KerchunkParquetParser` now look up the size of a file that a reference points to as a whole
+  through the `ObjectStoreRegistry`, like everything else they read. Previously they opened the path with
+  `universal-pathlib`, whether or not the registry covered it. References to whole files that the registry doesn't cover
+  now raise a `ValueError`, and relative paths to whole files are now resolved with `fs_root`.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Kerchunk references that hold Zarr format 2 metadata can now be opened when a float variable has a plain number as
   its `_FillValue` attribute, as `to_kerchunk` writes for loaded variables. Previously, this failed with versions of
