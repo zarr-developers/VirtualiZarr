@@ -87,7 +87,7 @@ icechunk = [
 ]
 
 
-kerchunk = ["fastparquet", "pandas"]
+kerchunk = ["arro3-io"]
 
 all_writers = [
     "virtualizarr[icechunk]",
@@ -129,6 +129,7 @@ dev = [
     "s3fs",
     "lithops",
     "dask",
+    "fastparquet", # fsspec reads Kerchunk Parquet references with it
 ]
 
 [project.urls]

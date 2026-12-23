@@ -4,6 +4,11 @@
 
 ### New Features
 
+- `to_kerchunk(format="parquet")` no longer requires the `kerchunk` library. It writes the same references with
+  `arro3-io`, which the `kerchunk` extra now installs instead of `fastparquet` and `pandas`. Opening them with
+  `engine="kerchunk"` still requires `fastparquet`, so install that yourself if you do.
+  Part of [#1099](https://github.com/zarr-developers/VirtualiZarr/issues/1099).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `ManifestArray` can be transposed, with `.transpose()`, `.T`, `np.transpose` or `np.permute_dims`, so
   `vds.transpose(...)` works on virtual datasets. No data is read: the chunk manifest is reordered, and a `transpose`
   codec is added only when a chunk extends along axes whose order changes. An existing `transpose` codec, as on
@@ -51,6 +56,8 @@
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
   fixed in [#1151](https://github.com/zarr-developers/VirtualiZarr/pull/1151).
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `to_kerchunk(format="parquet")` no longer raises a `KeyError` for datasets that have a scalar variable.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `KerchunkParquetParser` now raises a `ValueError` if one of the Parquet files is damaged. Previously the chunks listed in
   that file were silently treated as missing. References with missing chunks can now also be opened when both pandas 3 and
   `pyarrow` are installed.
@@ -86,6 +93,9 @@
 
 ### Internal changes
 
+- Fixed a test that failed with zarr 3.5.0. It used a Delta filter for 64-bit integers on an array of 32-bit integers,
+  which zarr now refuses to write.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Added a roundtrip test that reads kerchunk references with fsspec, as kerchunk's xarray engine does, rather than with
   our own parsers.
   By [Tom Nicholas](https://github.com/TomNicholas).
