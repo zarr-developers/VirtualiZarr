@@ -480,6 +480,67 @@ class TestLinks:
         }
         np.testing.assert_array_equal(root["values"][...], np.arange(3.0))
 
+    def test_group_is_copied_for_each_link(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "copies.h5")
+        with h5py.File(filepath, "w") as f:
+            f["a/x"] = np.arange(3)
+            f["a/y"] = np.arange(3)
+            f["b"] = f["a"]
+            f["c"] = h5py.SoftLink("/a")
+        # Two arrays in each of the two extra groups
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 4)
+        group = _parse(f"file://{filepath}")._group
+        arrays = {name: sorted(member.arrays) for name, member in group.groups.items()}
+        assert arrays == {"a": ["x", "y"], "b": ["x", "y"], "c": ["x", "y"]}
+
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 3)
+        with pytest.raises(ValueError, match="more than 3 copies"):
+            _parse(f"file://{filepath}")
+
+    def test_too_many_copies(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "nested.h5")
+        with h5py.File(filepath, "w") as f:
+            group = f["/"]
+            for _ in range(6):  # each level doubles the number of paths to the next one
+                linked = group.create_group("first")
+                group["second"] = linked
+                group = linked
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 20)
+        with pytest.raises(ValueError, match="links_and_references=True"):
+            _parse(f"file://{filepath}")
+        root = _parse(f"file://{filepath}", links_and_references=True)._group
+        assert root.metadata.attributes["links_references"]["links"] == {
+            "second": {"ref": {"node": "first"}}
+        }
+
+    def test_shared_array_is_not_limited(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "shared.h5")
+        with h5py.File(filepath, "w") as f:
+            f["time"] = np.arange(3)
+            for n in range(30):
+                f.create_group(f"run{n}")["time"] = f["time"]
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 20)
+        groups = _parse(f"file://{filepath}")._group.groups
+        assert len(groups) == 30
+        assert all(list(group.arrays) == ["time"] for group in groups.values())
+
+    @pytest.mark.parametrize("link", ["hard", "soft"])
+    @pytest.mark.parametrize(
+        "target, node", [("/", "../.."), ("/a", ".."), ("/a/b", ".")]
+    )
+    def test_circular_link(self, tmp_path, link, target, node):
+        filepath = str(tmp_path / "circular.h5")
+        with h5py.File(filepath, "w") as f:
+            f.create_group("a/b")
+            f["a/b/loop"] = f[target] if link == "hard" else h5py.SoftLink(target)
+        with pytest.raises(ValueError, match="links_and_references=True"):
+            _parse(f"file://{filepath}")
+        root = _parse(f"file://{filepath}", links_and_references=True)._group
+        group = root.groups["a"].groups["b"]
+        assert group.metadata.attributes["links_references"]["links"] == {
+            "loop": {"ref": {"node": node}}
+        }
+
 
 @pytest.fixture
 def reference_attributes_hdf5_url(tmp_path) -> str:
