@@ -138,7 +138,7 @@ from virtualizarr.parsers import KerchunkJSONParser, KerchunkParquetParser
 
 project_dir="/Users/user/project-dir"
 project_url=f"file://{project_dir}"
-registry = ObjectStoreRegistry({project_url: LocalStore()})
+registry = ObjectStoreRegistry({project_url: LocalStore(prefix=project_dir)})
 vds = open_virtual_dataset(f"{project_url}/combined.json", registry=registry, parser=KerchunkJSONParser())
 # or
 vds = open_virtual_dataset(f"{project_url}/combined.parquet", registry=registry, parser=KerchunkParquetParser())
@@ -262,7 +262,7 @@ Users of Kerchunk may find the following comparison table useful, which shows wh
 | From an existing [Icechunk](https://icechunk.io/) repo                   | ❌                                                                                                        | `open_virtual_dataset(..., parser=IcechunkParser())`, or `IcechunkParser().parse_session(session, registry, native_chunks_prefix=...)` if you already have an open icechunk session |
 | From a GRIB1/GRIB2 file                                                  | `kerchunk.grib2.scan_grib`                                                                                                          | `open_virtual_dataset(..., parser=GribberishParser())` (or `open_virtual_datatree(...)`), via [gribberish](https://github.com/mpiannucci/gribberish)                                                                                |
 | From a FITS file                                                         | `kerchunk.fits.process_file`                                                                                                        | `open_virtual_dataset(..., parser=FITSParser())`, via [astropy](https://www.astropy.org/)                                                                                      |
-| From a HDF4 file                                                         | `kerchunk.hdf4.HDF4ToZarr`                                                                                                        | `open_virtual_dataset(..., parser=HDF4Parser())`, via `kerchunk.hdf4.HDF4ToZarr`                                                        |
+| From a HDF4 file                                                         | `kerchunk.hdf4.HDF4ToZarr`                                                                                                        | `open_virtual_dataset(..., parser=HDF4Parser())`                                                        |
 | From a [DMR++](https://opendap.github.io/DMRpp-wiki/DMRpp.html) metadata file                                                    | ❌                                                                                                        | `open_virtual_dataset(..., parser=DMRPPParser())`                                                                                     |
 | From existing kerchunk JSON references                                                 | `kerchunk.combine.MultiZarrToZarr(append=True)`                                                                                                       | `open_virtual_dataset(..., parser=KerchunkJSONParser())`                                                                                      |
 | From existing kerchunk parquet references                                                 | `kerchunk.combine.MultiZarrToZarr(append=True)`                                                                                                       | `open_virtual_dataset(..., parser=KerchunkParquetParser())`                                                                                      |
@@ -320,7 +320,7 @@ If there is another persistent format for manifests which you wish VirtualiZarr 
 The reasons why VirtualiZarr has been developed as separate project rather than by contributing to the Kerchunk library upstream are:
 
 - Kerchunk aims to support non-Zarr-like formats too [(1)](https://github.com/fsspec/kerchunk/issues/386#issuecomment-1795379571) [(2)](https://github.com/zarr-developers/zarr-specs/issues/287#issuecomment-1944439368), whereas VirtualiZarr is more strictly scoped, and may eventually be very tighted integrated with the Zarr-Python library itself.
-- Whilst some features of VirtualiZarr currently require importing Kerchunk, Kerchunk is an optional dependency, and the VirtualiZarr roadmap aims to at some point not share any code with the Kerchunk library, nor ever require importing it. (You would nevertheless still be able to write out references in the Kerchunk format though!)
+- VirtualiZarr never requires importing Kerchunk. (You can nevertheless still read and write references in the Kerchunk format!)
 - The API design of VirtualiZarr is deliberately [completely different](https://github.com/fsspec/kerchunk/issues/377#issuecomment-1922688615) to Kerchunk's API, so integration into Kerchunk would have meant duplicated functionality.
 - Refactoring Kerchunk's existing API to maintain backwards compatibility would have been [challenging](https://github.com/fsspec/kerchunk/issues/434).
 
