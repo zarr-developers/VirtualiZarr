@@ -7,6 +7,7 @@ from typing import cast
 
 import numpy as np
 import ujson
+from xarray.backends.zarr import FillValueCoder
 from zarr.core.common import JSON
 from zarr.core.metadata import ArrayV3Metadata
 
@@ -67,6 +68,12 @@ def from_kerchunk_refs(decoded_arr_refs_zarray, zattrs) -> "ArrayV3Metadata":
         # kerchunk encodes a structured dtype's fill_value as base64-encoded raw
         # bytes; decode it into a structured scalar that zarr-v3 can cast.
         fill_value = np.frombuffer(base64.b64decode(fill_value), dtype=dtype)[0]
+
+    # Zarr format 2 attributes hold a plain _FillValue, but xarray expects a float
+    # one to be encoded in format 3.
+    cf_fill_value = zattrs.get("_FillValue")
+    if dtype.kind == "f" and isinstance(cf_fill_value, (int, float)):
+        zattrs = {**zattrs, "_FillValue": FillValueCoder.encode(cf_fill_value, dtype)}
 
     zarr_format = int(decoded_arr_refs_zarray["zarr_format"])
     if zarr_format not in (2, 3):
