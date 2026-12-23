@@ -26,6 +26,9 @@
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
   Closes [#1153](https://github.com/zarr-developers/VirtualiZarr/issues/1153).
   By [Raphael Fakhri](https://github.com/RaphaelFakhri).
+- Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
+  `filepath`. Type checking also passes with xarray 2026.12.0 again.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Kerchunk references that hold Zarr format 2 metadata can now be opened when a float variable has a plain number as
   its `_FillValue` attribute, as `to_kerchunk` writes for loaded variables. Previously, this failed with versions of
   xarray before 2026.12.0, for example with *"Failed to decode fill_value: expected str or bytes"*.
