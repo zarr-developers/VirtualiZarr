@@ -32,7 +32,6 @@ from virtualizarr.tests import (
     has_arro3_io,
     has_fastparquet,
     has_icechunk,
-    has_kerchunk,
     requires_icechunk,
     requires_network,
     slow_test,
@@ -204,11 +203,7 @@ def roundtrip_as_in_memory_icechunk(
         roundtrip_as_kerchunk_json,
         roundtrip_as_kerchunk_dict_zarr_v3,
         roundtrip_as_kerchunk_json_zarr_v3,
-        *(
-            [roundtrip_as_kerchunk_parquet]
-            if has_kerchunk and has_fastparquet and has_arro3_io
-            else []
-        ),
+        *([roundtrip_as_kerchunk_parquet] if has_arro3_io else []),
         *([roundtrip_as_in_memory_icechunk] if has_icechunk else []),
     ],
 )
@@ -514,8 +509,8 @@ def test_open_scalar_variable(tmp_path: Path, local_registry):
             "parquet",
             2,
             marks=pytest.mark.skipif(
-                not (has_kerchunk and has_fastparquet),
-                reason="requires kerchunk and fastparquet",
+                not (has_arro3_io and has_fastparquet),
+                reason="requires arro3-io and fastparquet",
             ),
         ),
     ],
