@@ -48,6 +48,9 @@
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
   Closes [#1153](https://github.com/zarr-developers/VirtualiZarr/issues/1153).
   By [Raphael Fakhri](https://github.com/RaphaelFakhri).
+- Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
+  `filepath`. Type checking also passes with xarray 2026.12.0 again.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Documentation
 
