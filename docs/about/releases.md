@@ -29,6 +29,11 @@
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- Kerchunk references that hold Zarr format 2 metadata can now be opened when a float variable has a plain number as
+  its `_FillValue` attribute, as `to_kerchunk` writes for loaded variables. Previously, this failed with versions of
+  xarray before 2026.12.0, for example with *"Failed to decode fill_value: expected str or bytes"*.
+  Fixes the kerchunk case of [#989](https://github.com/zarr-developers/VirtualiZarr/issues/989).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Documentation
 
