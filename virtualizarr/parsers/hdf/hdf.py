@@ -32,11 +32,15 @@ from virtualizarr.types import ChunkKey
 from virtualizarr.utils import soft_import
 
 h5py = soft_import("h5py", "reading hdf files", strict=False)
+imagecodecs = soft_import(
+    "imagecodecs", "For reading hdf files with filters", strict=False
+)
 
 
 if TYPE_CHECKING:
     from h5py import Dataset as H5Dataset
     from h5py import Group as H5Group
+    from h5py import h5t
 
 
 LINKS_REFERENCES_CONVENTION = {
@@ -95,6 +99,7 @@ def _get_fill_value(dataset: H5Dataset):
 
 def _construct_manifest_array(
     filepath: str,
+    reader: ReadableFile,
     dataset: H5Dataset,
     group: str,
     links_and_references: bool = False,
@@ -106,6 +111,8 @@ def _construct_manifest_array(
     ----------
     filepath
         The path of the hdf5 file.
+    reader
+        The open hdf5 file.
     dataset
         An h5py dataset.
     group
@@ -145,7 +152,9 @@ def _construct_manifest_array(
     # is read at parse time into a struct with fixed-length string fields.
     compound = None
     if dtype.names is not None and any(dtype[name].kind == "O" for name in dtype.names):
-        compound, reference_fields = _read_compound(dataset, links_and_references)
+        compound, reference_fields = _read_compound(
+            dataset, reader, links_and_references
+        )
         dtype = compound.dtype
     if vlen_string or (object_reference and links_and_references):
         dtype = np.dtypes.StringDType()
@@ -219,6 +228,7 @@ def _construct_manifest_array(
     if inlined_strings:
         manifest = _inlined_vlen_string_manifest(
             dataset,
+            reader,
             chunks=chunks,
             fill_value=fill_value,
             read=_reference_paths(dataset) if object_reference else None,
@@ -326,7 +336,7 @@ def _construct_manifest_group(
             item = g[key]
             if isinstance(item, h5py.Dataset):
                 arrays[key] = _construct_manifest_array(
-                    filepath, item, group_name, links_and_references
+                    filepath, reader, item, group_name, links_and_references
                 )
             elif isinstance(item, h5py.Group):
                 groups[key] = _construct_manifest_group(
@@ -491,6 +501,16 @@ class HDFParser:
         return ManifestStore(registry=registry, group=manifest_group)
 
 
+def _stored_chunks(dataset: H5Dataset) -> list:
+    """List the coordinates, offset and size of each stored chunk of an HDF5 dataset."""
+    dsid = dataset.id
+    if callable(getattr(dsid, "chunk_iter", None)):
+        chunks: list = []
+        dsid.chunk_iter(chunks.append)
+        return chunks
+    return [dsid.get_chunk_info(i) for i in range(dsid.get_num_chunks())]
+
+
 def _dataset_chunk_manifest(
     filepath: str,
     dataset: H5Dataset,
@@ -538,11 +558,7 @@ def _dataset_chunk_manifest(
             chunk_entries = {chunk_key: chunk_entry}
             chunk_manifest = ChunkManifest(entries=chunk_entries)
     else:
-        if callable(getattr(dsid, "chunk_iter", None)):
-            chunk_infos: list = []
-            dsid.chunk_iter(chunk_infos.append)
-        else:
-            chunk_infos = [dsid.get_chunk_info(i) for i in range(dsid.get_num_chunks())]
+        chunk_infos = _stored_chunks(dataset)
         if not chunk_infos:
             chunk_manifest = ChunkManifest(entries={}, shape=dataset.shape)
         else:
@@ -591,8 +607,83 @@ def _vlen_string_chunk_shape(dataset: H5Dataset) -> tuple[int, ...]:
     return tuple(max(min(c, s), 1) for c, s in zip(chunks, shape))
 
 
+def _stored_item_size(h5_type: h5t.TypeID, address_size: int) -> int:
+    """
+    Size in bytes of one element of an HDF5 dataset in the file.
+
+    HDF5 reports the size of an element in memory, which is different for
+    variable-length values and references, also as part of a compound or array type.
+    """
+    type_class = h5_type.get_class()
+    if type_class == h5py.h5t.VLEN or (
+        type_class == h5py.h5t.STRING and h5_type.is_variable_str()
+    ):
+        # A 4-byte length, then where the value is: an address and a 4-byte index
+        return 4 + address_size + 4
+    if type_class == h5py.h5t.REFERENCE:
+        # An address, and for a region reference also a 4-byte index
+        is_region = h5_type.equal(h5py.h5t.STD_REF_DSETREG)
+        return address_size + (4 if is_region else 0)
+    if type_class == h5py.h5t.COMPOUND:
+        members = [h5_type.get_member_type(n) for n in range(h5_type.get_nmembers())]
+        return h5_type.get_size() + sum(
+            _stored_item_size(member, address_size) - member.get_size()
+            for member in members
+        )
+    if type_class == h5py.h5t.ARRAY:
+        item_size = _stored_item_size(h5_type.get_super(), address_size)
+        return math.prod(h5_type.get_array_dims()) * item_size
+    return h5_type.get_size()
+
+
+def _check_chunk_sizes(dataset: H5Dataset, reader: ReadableFile) -> None:
+    """
+    Raise an error if a stored chunk of an HDF5 dataset has the wrong size.
+
+    Call this before reading values with h5py. HDF5 itself only checks that a chunk
+    decompresses to the right size from version 2.2.0, and h5py's wheels include an
+    older one.
+    """
+    if dataset.is_virtual:
+        raise NotImplementedError(
+            f"HDFParser can't read the values of {dataset.name!r} while parsing, because "
+            "it is an HDF5 virtual dataset, whose chunks belong to other datasets."
+        )
+    if dataset.chunks is None:
+        return
+
+    plist = dataset.id.get_create_plist()
+    filters = [plist.get_filter(n)[0] for n in range(plist.get_nfilters())]
+    # h5py lists a filter once even if it is applied twice
+    unique_filters = dict.fromkeys(filters)
+    codecs = dict(zip(unique_filters, codecs_from_dataset(dataset), strict=True))
+    address_size, _ = dataset.file.id.get_create_plist().get_sizes()
+    item_size = _stored_item_size(dataset.id.get_type(), address_size)
+    expected_size = math.prod(dataset.chunks) * item_size
+
+    for chunk in _stored_chunks(dataset):
+        name = f"The chunk at byte {chunk.byte_offset} of dataset {dataset.name!r}"
+        reader.seek(chunk.byte_offset)
+        data = reader.read(chunk.size)
+        for n, filter_id in reversed(list(enumerate(filters))):
+            skipped = chunk.filter_mask >> n & 1
+            if skipped or filter_id == h5py.h5z.FILTER_SHUFFLE:  # keeps the size
+                continue
+            try:
+                if filter_id == h5py.h5z.FILTER_LZF:
+                    # LZF data doesn't include the size that it decompresses to
+                    data = imagecodecs.lzf_decode(data, out=expected_size)
+                else:
+                    data = codecs[filter_id].decode(data)
+            except Exception as e:
+                raise ValueError(f"{name} can't be decoded.") from e
+        if (size := memoryview(data).nbytes) != expected_size:
+            raise ValueError(f"{name} has {size} bytes instead of {expected_size}.")
+
+
 def _inlined_vlen_string_manifest(
     dataset: H5Dataset,
+    reader: ReadableFile,
     *,
     chunks: tuple[int, ...],
     fill_value: str | None,
@@ -610,6 +701,8 @@ def _inlined_vlen_string_manifest(
     ----------
     dataset
         An h5py variable-length string dataset, of either character set.
+    reader
+        The open HDF5 file.
     chunks
         The chunk shape, as returned by ``_vlen_string_chunk_shape``.
     fill_value
@@ -628,6 +721,7 @@ def _inlined_vlen_string_manifest(
     shape = dataset.shape
     if dataset.size == 0 or dataset.id.get_storage_size() == 0:
         return ChunkManifest(entries={}, shape=shape)
+    _check_chunk_sizes(dataset, reader)
 
     codec = VLenUTF8()
     if read is None:
@@ -698,7 +792,7 @@ def _reference_paths(dataset: H5Dataset) -> Callable[[tuple[slice, ...]], np.nda
 
 
 def _read_compound(
-    dataset: H5Dataset, links_and_references: bool
+    dataset: H5Dataset, reader: ReadableFile, links_and_references: bool
 ) -> tuple[np.ndarray, list[str]]:
     """
     Read a compound dataset that has variable-length string or object reference fields.
@@ -717,6 +811,7 @@ def _read_compound(
     """
     import h5py
 
+    _check_chunk_sizes(dataset, reader)
     raw = dataset[()] if dataset.shape == () else dataset[...]
     fields: list[tuple[str, np.dtype]] = []
     columns: dict[str, np.ndarray] = {}
