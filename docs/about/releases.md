@@ -39,6 +39,10 @@
 
 - New [Supported file formats](../supported_formats.md) page listing every file format VirtualiZarr can read, including formats that are another format underneath (e.g. `.h5ad` is HDF5). It links to each format's parser and package, and gives domain tags and caveats. Also adds an API reference page for `ENVIParser`.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- The examples that open local files now limit the `LocalStore` to the directory that holds the files, using
+  `LocalStore(prefix=...)`. The "Local" tab of the [usage guide](../how_to/usage.md) also now defines the variables that
+  the next example needs.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Internal changes
 

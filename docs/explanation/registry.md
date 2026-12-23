@@ -20,7 +20,7 @@ A store only works for a single bucket or host. If your files are spread across 
 
 That mapping is the job of the [`ObjectStoreRegistry`][obspec_utils.registry.ObjectStoreRegistry].
 
-A parser always takes a registry, even when you only use a single store, and so does `open_virtual_dataset`, which passes it to the parser. Similarly, local files don't need bucket config or credentials, but they are still read through a `LocalStore`, passed in as `ObjectStoreRegistry({"file:///": LocalStore()})`.
+A parser always takes a registry, even when you only use a single store, and so does `open_virtual_dataset`, which passes it to the parser. Similarly, local files don't need bucket config or credentials, but they are still read through a `LocalStore`. Give the store the directory that holds your files, for example `ObjectStoreRegistry({"file:///data": LocalStore(prefix="/data")})`, so that it doesn't have access to the rest of your disk.
 
 ## Example on Two Buckets
 
