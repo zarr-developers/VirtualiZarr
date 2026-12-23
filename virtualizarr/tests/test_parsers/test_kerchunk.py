@@ -1,3 +1,4 @@
+import base64
 from pathlib import Path
 from typing import Any, Callable, Generator, Optional
 
@@ -8,6 +9,7 @@ import ujson
 import xarray as xr
 import xarray.testing as xrt
 from obspec_utils.registry import ObjectStoreRegistry
+from xarray.backends.zarr import FillValueCoder
 
 from virtualizarr.manifests import (
     ChunkManifest,
@@ -140,6 +142,39 @@ def test_empty_chunk_manifest(refs_file_factory, local_registry):
         assert isinstance(vds["a"].data, ManifestArray)
         assert vds["a"].sizes == {"x": 100, "y": 200}
         assert vds["a"].data.metadata.chunks == (50, 100)
+
+
+@pytest.mark.parametrize(
+    "fill_value_attr",
+    [-9999.0, FillValueCoder.encode(-9999.0, np.dtype("<f4"))],
+    ids=["plain", "encoded"],
+)
+def test_float_fill_value_attribute(refs_file_factory, local_registry, fill_value_attr):
+    # regression test for GH issue #989
+    values = np.array([1.0, -9999.0], dtype="<f4")
+    zarray = {
+        "chunks": [2],
+        "compressor": None,
+        "dtype": "<f4",
+        "fill_value": None,
+        "filters": None,
+        "order": "C",
+        "shape": [2],
+        "zarr_format": 2,
+    }
+    zattrs = {"_ARRAY_DIMENSIONS": ["x"], "_FillValue": fill_value_attr}
+    refs_file = refs_file_factory(
+        zarray=ujson.dumps(zarray),
+        zattrs=ujson.dumps(zattrs),
+        chunks={"a/0": "base64:" + base64.b64encode(values.tobytes()).decode()},
+    )
+    with open_virtual_dataset(
+        url=refs_file,
+        registry=local_registry,
+        parser=KerchunkJSONParser(),
+        loadable_variables=["a"],
+    ) as vds:
+        np.testing.assert_array_equal(vds["a"], [1.0, np.nan])
 
 
 def test_null_chunk_reference_treated_as_missing():
