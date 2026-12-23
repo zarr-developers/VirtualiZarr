@@ -134,6 +134,7 @@ dev = [
     "s3fs",
     "lithops",
     "dask",
+    "fastparquet", # fsspec reads Kerchunk Parquet references with it
 ]
 
 [project.urls]

@@ -219,7 +219,11 @@ def roundtrip_as_in_memory_icechunk(
             if has_kerchunk
             else []
         ),
-        *([roundtrip_as_kerchunk_parquet] if has_kerchunk and has_fastparquet else []),
+        *(
+            [roundtrip_as_kerchunk_parquet]
+            if has_kerchunk and has_fastparquet and has_arro3_io
+            else []
+        ),
         *([roundtrip_as_in_memory_icechunk] if has_icechunk else []),
     ],
 )
