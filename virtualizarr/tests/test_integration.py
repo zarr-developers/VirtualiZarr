@@ -500,6 +500,49 @@ def test_open_scalar_variable(tmp_path: Path, local_registry):
     xr.testing.assert_allclose(ds, roundtripped.load())
 
 
+@pytest.mark.parametrize(
+    "format, zarr_format",
+    [
+        ("json", 2),
+        ("json", 3),
+        pytest.param(
+            "parquet",
+            2,
+            marks=pytest.mark.skipif(
+                not (has_kerchunk and has_fastparquet),
+                reason="requires kerchunk and fastparquet",
+            ),
+        ),
+    ],
+)
+def test_read_kerchunk_references_with_fsspec(
+    tmp_path, netcdf4_files_factory, local_registry, format, zarr_format
+):
+    # Our parsers could share a mistake with our writer, so this reads the references
+    # with fsspec, as kerchunk's xarray engine does.
+    path1, path2 = netcdf4_files_factory()
+    refs_path = str(tmp_path / f"refs.{format}")
+    parser = HDFParser()
+    with (
+        open_virtual_dataset(path1, registry=local_registry, parser=parser) as vds1,
+        open_virtual_dataset(path2, registry=local_registry, parser=parser) as vds2,
+    ):
+        vds = xr.concat([vds1, vds2], dim="time", coords="minimal", compat="override")
+        vds.vz.to_kerchunk(refs_path, format=format, zarr_format=zarr_format)
+
+    with (
+        xr.tutorial.open_dataset("air_temperature") as expected,
+        xr.open_dataset(
+            "reference://",
+            engine="zarr",
+            storage_options={"fo": refs_path},
+            zarr_format=zarr_format,
+            consolidated=False,
+        ) as roundtrip,
+    ):
+        xrt.assert_identical(roundtrip, expected)
+
+
 class TestPathsToURLs:
     def test_convert_absolute_paths_to_urls(self, netcdf4_file, local_registry):
         parser = HDFParser()
