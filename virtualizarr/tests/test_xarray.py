@@ -29,7 +29,7 @@ from virtualizarr.tests import (
     requires_network,
     slow_test,
 )
-from virtualizarr.tests.utils import obstore_http, obstore_s3
+from virtualizarr.tests.utils import obstore_http, obstore_s3, open_manifest_store
 
 
 def test_wrapping(array_v3_metadata):
@@ -657,6 +657,7 @@ class TestReadRemote:
         registry.register(url, store)
         drop_variables = ["listOfCovarianceTerms", "listOfPolarizations"]
         parser = HDFParser(group=hdf_group, drop_variables=drop_variables)
+        manifest_store = parser(url=url, registry=registry)
         with (
             xr.open_dataset(
                 url,
@@ -665,19 +666,10 @@ class TestReadRemote:
                 drop_variables=drop_variables,
                 phony_dims="access",
             ) as dsXR,
-            # save group reference file via virtualizarr, then open with engine="kerchunk"
-            open_virtual_dataset(
-                url=url,
-                registry=registry,
-                parser=parser,
-            ) as vds,
+            open_manifest_store(manifest_store) as dsV,
         ):
-            tmpref = "/tmp/cmip6.json"
-            vds.vz.to_kerchunk(tmpref, format="json")
-
-            with xr.open_dataset(tmpref, engine="kerchunk") as dsV:
-                # xrt.assert_identical(dsXR, dsV) #Attribute order changes
-                xrt.assert_equal(dsXR, dsV)
+            # xrt.assert_identical(dsXR, dsV) #Attribute order changes
+            xrt.assert_equal(dsXR, dsV)
 
 
 class TestOpenVirtualDatasetHDFGroup:

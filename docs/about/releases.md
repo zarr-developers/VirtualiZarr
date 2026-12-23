@@ -110,6 +110,9 @@
   [zizmor](https://docs.zizmor.sh/) on changes to the workflows and the Dependabot config, the test workflows now use
   a read-only token by default, and no workflow leaves checkout credentials on disk.
   By [Max Jones](https://github.com/maxrjones).
+- Neither the tests nor the library itself need `kerchunk` any more. Roundtrip tests now read data back through a
+  `ManifestStore`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ## v2.8.0 (14th October 2026)
 

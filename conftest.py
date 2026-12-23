@@ -446,14 +446,6 @@ def netcdf4_virtual_dataset(netcdf4_file):
         yield ds
 
 
-@pytest.fixture
-def netcdf4_inlined_ref(netcdf4_file):
-    """Create an inlined reference from a NetCDF4 file."""
-    from kerchunk.hdf import SingleHdf5ToZarr
-
-    return SingleHdf5ToZarr(netcdf4_file, inline_threshold=1000).translate()
-
-
 # HDF5 file fixtures
 @pytest.fixture
 def hdf5_groups_file(tmp_path: Path) -> str:
