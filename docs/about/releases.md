@@ -40,6 +40,9 @@
   as the data they point to. The `kerchunk_parquet` extra now only adds `arro3-io`, instead of `fastparquet` and
   `virtualizarr[remote]`.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- Minimum required version of Zarr-Python is now `3.5.0` (previously `3.1.6`), and minimum required version of
+  numcodecs is now `0.18.0` (previously `0.15.1`).
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Bug fixes
 
@@ -50,6 +53,10 @@
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Passing `loadable_variables=[]` no longer reads any chunks. Previously the dimension coordinates were still read and
   decoded, and then thrown away.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- Partial reads of virtual chunks through the `ManifestStore` now work when Zarr-Python requests a byte range using
+  numpy integers, as it can from version 3.5.0. Previously the position in the file became a float, which older
+  versions of obstore reject with a `TypeError`.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Variables passed as `loadable_variables` are no longer read in full while building the virtual dataset.
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
