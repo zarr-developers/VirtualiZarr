@@ -21,6 +21,7 @@ from virtualizarr.manifests.utils import create_v3_array_metadata
 from virtualizarr.parsers import HDFParser, NetCDF3Parser, ZarrParser
 from virtualizarr.parsers.kerchunk.translator import manifestgroup_from_kerchunk_refs
 from virtualizarr.tests import (
+    has_arro3_io,
     has_fastparquet,
     has_icechunk,
     has_kerchunk,
@@ -536,8 +537,8 @@ def test_open_scalar_variable(tmp_path: Path, local_registry):
             "parquet",
             2,
             marks=pytest.mark.skipif(
-                not (has_kerchunk and has_fastparquet),
-                reason="requires kerchunk and fastparquet",
+                not (has_arro3_io and has_fastparquet),
+                reason="requires arro3-io and fastparquet",
             ),
         ),
     ],
