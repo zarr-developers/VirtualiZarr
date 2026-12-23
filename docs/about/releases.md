@@ -40,6 +40,9 @@
 
 ### Documentation
 
+- Added a [security policy](https://github.com/zarr-developers/VirtualiZarr/security/policy), which explains how to report a
+  vulnerability privately.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - New [Supported file formats](../supported_formats.md) page listing every file format VirtualiZarr can read, including formats that are another format underneath (e.g. `.h5ad` is HDF5). It links to each format's parser and package, and gives domain tags and caveats. Also adds an API reference page for `ENVIParser`.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - The examples that open local files now limit the `LocalStore` to the directory that holds the files, using
