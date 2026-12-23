@@ -269,6 +269,7 @@ module = [
     "kerchunk.*",
     "minio",
     "numcodecs.*",
+    "pyhdf.*",
     "ujson",
     "zarr",
     "requests",
@@ -333,7 +334,7 @@ exclude_lines = [
 ]
 
 [tool.pytest.ini_options]
-addopts = ["--doctest-modules", "--ignore=examples"]
+addopts = ["--doctest-modules", "--ignore=examples", "--ignore=virtualizarr/tests/data"]
 # See https://pytest-asyncio.readthedocs.io/en/latest/concepts.html#asyncio-event-loops
 # Explicitly set asyncio_default_fixture_loop_scope to eliminate the following warning:
 #
