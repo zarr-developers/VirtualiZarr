@@ -21,6 +21,7 @@ from virtualizarr.manifests.utils import create_v3_array_metadata
 from virtualizarr.parsers import HDFParser, NetCDF3Parser, ZarrParser
 from virtualizarr.parsers.kerchunk.translator import manifestgroup_from_kerchunk_refs
 from virtualizarr.tests import (
+    has_arro3_io,
     has_fastparquet,
     has_icechunk,
     has_kerchunk,
@@ -218,7 +219,11 @@ def roundtrip_as_in_memory_icechunk(
             if has_kerchunk
             else []
         ),
-        *([roundtrip_as_kerchunk_parquet] if has_kerchunk and has_fastparquet else []),
+        *(
+            [roundtrip_as_kerchunk_parquet]
+            if has_kerchunk and has_fastparquet and has_arro3_io
+            else []
+        ),
         *([roundtrip_as_in_memory_icechunk] if has_icechunk else []),
     ],
 )
@@ -525,6 +530,49 @@ def test_open_scalar_variable(tmp_path: Path, local_registry):
     ms = parser(url=f"file://{nc_path}", registry=local_registry)
     roundtripped = xr.open_zarr(ms, consolidated=False, zarr_format=3)
     xr.testing.assert_allclose(ds, roundtripped.load())
+
+
+@pytest.mark.parametrize(
+    "format, zarr_format",
+    [
+        ("json", 2),
+        ("json", 3),
+        pytest.param(
+            "parquet",
+            2,
+            marks=pytest.mark.skipif(
+                not (has_arro3_io and has_fastparquet),
+                reason="requires arro3-io and fastparquet",
+            ),
+        ),
+    ],
+)
+def test_read_kerchunk_references_with_fsspec(
+    tmp_path, netcdf4_files_factory, local_registry, format, zarr_format
+):
+    # Our parsers could share a mistake with our writer, so this reads the references
+    # with fsspec, as kerchunk's xarray engine does.
+    path1, path2 = netcdf4_files_factory()
+    refs_path = str(tmp_path / f"refs.{format}")
+    parser = HDFParser()
+    with (
+        open_virtual_dataset(path1, registry=local_registry, parser=parser) as vds1,
+        open_virtual_dataset(path2, registry=local_registry, parser=parser) as vds2,
+    ):
+        vds = xr.concat([vds1, vds2], dim="time", coords="minimal", compat="override")
+        vds.vz.to_kerchunk(refs_path, format=format, zarr_format=zarr_format)
+
+    with (
+        xr.tutorial.open_dataset("air_temperature") as expected,
+        xr.open_dataset(
+            "reference://",
+            engine="zarr",
+            storage_options={"fo": refs_path},
+            zarr_format=zarr_format,
+            consolidated=False,
+        ) as roundtrip,
+    ):
+        xrt.assert_identical(roundtrip, expected)
 
 
 class TestPathsToURLs:
