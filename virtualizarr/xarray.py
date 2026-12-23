@@ -486,6 +486,10 @@ def construct_virtual_dataset(
 
     fully_virtual_ds = manifestgroup.to_virtual_dataset()
 
+    # opening the loadable version decodes dimension coordinates, to build indexes
+    if loadable_variables == []:
+        return fully_virtual_ds
+
     with xr.open_zarr(
         manifest_store,
         group=group,
@@ -515,6 +519,12 @@ def construct_virtual_datatree(
     if isinstance(node, ManifestArray):
         node = ManifestGroup(arrays={group: node}, attributes={})
 
+    fully_virtual_datatree = node.to_virtual_datatree()
+
+    # opening the loadable version decodes dimension coordinates, to build indexes
+    if loadable_variables == []:
+        return fully_virtual_datatree
+
     fully_loadable_datatree = xr.open_datatree(
         manifest_store,  # type: ignore[arg-type]
         group=group,
@@ -530,7 +540,7 @@ def construct_virtual_datatree(
             fully_loadable_datatree[name].to_dataset(),
             loadable_variables,
         )
-        for name, virtual_node in node.to_virtual_datatree().subtree_with_keys
+        for name, virtual_node in fully_virtual_datatree.subtree_with_keys
     }
 
     return xr.DataTree.from_dict(partially_loaded_datasets)

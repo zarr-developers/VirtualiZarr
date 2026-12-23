@@ -564,6 +564,21 @@ class TestToVirtualXarray:
         vds["data"][:1].values
         assert len(chunk_reads) == 1
 
+    @pytest.mark.parametrize("method", ["to_virtual_dataset", "to_virtual_datatree"])
+    def test_empty_loadable_variables_reads_no_chunks(self, manifest_array, method):
+        # no store is registered, so trying to read any chunk would raise
+        marr = manifest_array(
+            shape=(5,), chunks=(5,), dimension_names=["x"], codecs=None
+        )
+        manifest_store = ManifestStore(
+            ManifestGroup(arrays={"x": marr}, attributes={}),
+            registry=ObjectStoreRegistry(),
+        )
+
+        virtual = getattr(manifest_store, method)(loadable_variables=[])
+
+        assert isinstance(virtual["x"].variable.data, ManifestArray)
+
     def _store_with_oversized_chunk(self, manifest_array, store):
         # a (non-coordinate) variable whose chunk is larger than its shape, e.g.
         # as produced for a variable along an unlimited dimension - see issue #803
