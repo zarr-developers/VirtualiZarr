@@ -160,7 +160,13 @@ class _HDF4File:
 
         self.elements: dict[tuple[int, int], _Element] = {}
         block = len(_MAGIC)
+        visited: set[int] = set()
         while block:
+            if block in visited:
+                raise ValueError(
+                    "HDF4 file is malformed: its descriptor blocks form a loop"
+                )
+            visited.add(block)
             count, next_block = struct.unpack(">HI", self.read_bytes(block, 6))
             descriptors = self.read_bytes(block + 6, 12 * count)
             for tag, ref, offset, length in struct.iter_unpack(">HHII", descriptors):
@@ -200,10 +206,18 @@ class _HDF4File:
             return [self.elements[tag, ref][:2]]
         if code != _SPECIAL_LINKED:
             raise ValueError(f"HDF4 storage type {code} is not supported")
+        if tag == _TAG_LINKED_BLOCK:
+            raise ValueError("HDF4 file is malformed: its linked blocks are nested")
 
         remaining, _, _, table = struct.unpack_from(">IIIH", description, 2)
         pieces: list[_Piece] = []
+        visited: set[int] = set()
         while table:
+            if table in visited:
+                raise ValueError(
+                    "HDF4 file is malformed: its linked blocks form a loop"
+                )
+            visited.add(table)
             # Each table of blocks starts with a reference to the next table.
             refs = self.read(_TAG_LINKED_BLOCK, table)
             table, *block_refs = struct.unpack(f">{len(refs) // 2}H", refs)

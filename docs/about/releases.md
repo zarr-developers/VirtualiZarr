@@ -78,6 +78,8 @@
 - `ENVIParser` now reads long header lines in time proportional to their length, where a line of many spaces could
   previously take seconds or more.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDF4Parser` now raises a `ValueError` for malformed files whose blocks form a loop, instead of never finishing.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 
 ### Documentation
 

@@ -229,9 +229,42 @@ def test_hdf4_nonexistent_group() -> None:
         # offset of the next block.
         (b"\x0e\x03\x13\x01" + struct.pack(">HI", 1, 0), "HDF4 file is truncated"),
         (b"\x0e\x03\x13\x01" + struct.pack(">HI", 0, 0), "no arrays found"),
+        # The next block is this one, which starts after the 4 bytes of the magic number.
+        (
+            b"\x0e\x03\x13\x01" + struct.pack(">HI", 0, 4),
+            "descriptor blocks form a loop",
+        ),
+        # A group (tag 1965) in linked blocks. Their table (tag 20, reference 5) says that
+        # the next table is table 5, so itself.
+        (
+            b"\x0e\x03\x13\x01"
+            + struct.pack(">HI", 2, 0)
+            + struct.pack(">HHII", 1965 | 0x4000, 1, 34, 16)
+            + struct.pack(">HHII", 20, 5, 50, 2)
+            + struct.pack(">HIIIH", 1, 100, 10, 1, 5)
+            + struct.pack(">H", 5),
+            "linked blocks form a loop",
+        ),
+        # The same, but that table is itself stored as linked blocks.
+        (
+            b"\x0e\x03\x13\x01"
+            + struct.pack(">HI", 2, 0)
+            + struct.pack(">HHII", 1965 | 0x4000, 1, 34, 16)
+            + struct.pack(">HHII", 20 | 0x4000, 5, 34, 16)
+            + struct.pack(">HIIIH", 1, 100, 10, 1, 5),
+            "linked blocks are nested",
+        ),
     ],
-    ids=["hdf5", "truncated", "empty"],
+    ids=[
+        "hdf5",
+        "truncated",
+        "empty",
+        "descriptor_loop",
+        "linked_block_loop",
+        "nested_linked_blocks",
+    ],
 )
+@pytest.mark.timeout(10)
 def test_hdf4_unreadable_file(tmp_path: Path, contents: bytes, error: str) -> None:
     path = tmp_path / "file.hdf4"
     path.write_bytes(contents)
