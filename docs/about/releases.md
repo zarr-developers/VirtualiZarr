@@ -37,6 +37,9 @@
 
 ### Internal changes
 
+- Added a roundtrip test that reads kerchunk references with fsspec, as kerchunk's xarray engine does, rather than with
+  our own parsers.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - The actions used by the GitHub Actions workflows, and the actions those use, are now pinned to commits in a
   [workflow lockfile](https://docs.github.com/actions/concepts/security/workflow-dependency-lockfiles)
   (`.github/workflows/actions.lock`), and Dependabot is configured to keep them current. A new workflow runs
