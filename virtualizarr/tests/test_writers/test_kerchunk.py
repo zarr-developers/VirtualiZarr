@@ -223,7 +223,6 @@ class TestAccessor:
             "length": 8,
         }
 
-    @requires_fastparquet
     @requires_arro3_io
     def test_write_inlined_chunks_roundtrip_parquet(self, tmp_path, array_v3_metadata):
         # As above but via the parquet serialization.
@@ -302,7 +301,6 @@ class TestAccessor:
             "raw": {0: None, 1: None},
         }
 
-    @requires_fastparquet
     @requires_arro3_io
     @pytest.mark.parametrize("categorical_threshold", [0, 10])
     def test_parquet_missing_chunks(
@@ -358,7 +356,6 @@ class TestAccessor:
         raw = pd.read_parquet(file, engine="fastparquet")["raw"]
         assert raw[0] == loaded.tobytes()
 
-    @requires_fastparquet
     @requires_arro3_io
     def test_parquet_name_like_metadata(self, tmp_path, array_v3_metadata):
         """The names of metadata, such as ``.zarray``, also start with ``.z``."""
@@ -375,7 +372,6 @@ class TestAccessor:
         manifeststore = KerchunkParquetParser()(str(filepath), registry=registry)
         assert manifeststore._group.arrays["wind.z"].manifest.dict() == entries
 
-    @requires_fastparquet
     @requires_arro3_io
     def test_parquet_replaces_directory(self, tmp_path, array_v3_metadata):
         def write(name: str) -> None:
@@ -561,8 +557,6 @@ class TestAccessorZarrV3:
         assert roundtripped.metadata.attributes == {"units": "K"}
         assert manifeststore._group.metadata.attributes == {"title": "t"}
 
-    @requires_fastparquet
-    @requires_arro3_io
     def test_parquet_not_supported(self, tmp_path, array_v3_metadata):
         manifest = ChunkManifest(
             entries={"0.0": dict(path="file:///test.nc", offset=6144, length=48)}

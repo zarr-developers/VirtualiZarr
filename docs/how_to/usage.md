@@ -162,10 +162,14 @@ See [The object store registry](../explanation/registry.md) for why this is need
 
     from pathlib import Path
 
-    file_path = str(Path.cwd() / "data.nc")
-    url = file_path
+    directory = Path.cwd()
+    bucket = f"file://{directory}"
+    path = "data.nc"
+    url = f"{bucket}/{path}"
 
-    registry = ObjectStoreRegistry({"file:///": LocalStore()})
+    # limit the store to this directory, rather than the whole disk
+    store = LocalStore(prefix=directory)
+    registry = ObjectStoreRegistry({bucket: store})
 
     ```
 
