@@ -24,10 +24,10 @@ dependencies = [
     "xarray>=2025.06.0",  # first version compatible with zarr 3.1.x fill value dtype handling
     "numpy>=2.1.0",  # first version with Python 3.13 wheels
     "universal-pathlib",
-    "numcodecs>=0.15.1",
+    "numcodecs>=0.18.0",
     "ujson",
     "packaging",
-    "zarr>=3.1.6",  # earlier versions mis-list nested group contents, silently dropping arrays (zarr-python#3657)
+    "zarr>=3.5.0",
     "obstore>=0.7.0",
     "obspec_utils>=0.9.0",
 ]
@@ -42,7 +42,7 @@ remote = [
     "s3fs",
 ]
 
-# non-kerchunk-based parsers
+# parsers
 hdf = [
     "h5py",
     "hdf5plugin",
@@ -57,8 +57,8 @@ fits = [
     "astropy",
 ]
 
-# NOTE: there is deliberately no `netcdf3` extra. The netCDF3 parser reads the file
-# header itself and needs nothing beyond the core dependencies.
+# NOTE: there are deliberately no `netcdf3` or `hdf4` extras. Those parsers read the
+# file's structure themselves and need nothing beyond the core dependencies.
 
 tiff = [
     "virtual-tiff",
@@ -69,20 +69,12 @@ grib = [
     "gribberish>=1.3.0",
 ]
 
-# parsers which use kerchunk or related dependencies
-kerchunk_parquet = [
-   "virtualizarr[remote]",
-   "fastparquet",
-]
-hdf4 = [
-    "virtualizarr[remote]",
-    "kerchunk>=0.2.8",
-]
+# for reading references in Kerchunk's Parquet format
+kerchunk_parquet = ["arro3-io"]
 
 all_parsers = [
     "virtualizarr[hdf]",
     "virtualizarr[fits]",
-    "virtualizarr[hdf4]",
     "virtualizarr[kerchunk_parquet]",
     "virtualizarr[tiff]",
     "virtualizarr[grib]",
@@ -95,7 +87,7 @@ icechunk = [
 ]
 
 
-kerchunk = ["fastparquet", "pandas"]
+kerchunk = ["arro3-io"]
 
 all_writers = [
     "virtualizarr[icechunk]",
@@ -137,6 +129,7 @@ dev = [
     "s3fs",
     "lithops",
     "dask",
+    "fastparquet", # fsspec reads Kerchunk Parquet references with it
 ]
 
 [project.urls]
@@ -200,9 +193,13 @@ install-upstream-overrides = { cmd = "pip install --upgrade --no-deps -r ci/upst
 [tool.pixi.feature.minimum-versions.dependencies]
 xarray = "==2025.6.0"
 numpy = "==2.1.0"
-numcodecs = "==0.15.1"
-zarr = "==3.1.6"
 obstore = "==0.7.0"
+
+# These come from PyPI because new releases reach conda-forge later. icechunk is here too,
+# because its conda package would pull in zarr and numcodecs from conda-forge.
+[tool.pixi.feature.minimum-versions.pypi-dependencies]
+numcodecs = "==0.18.0"
+zarr = "==3.5.0"
 icechunk = "==2.0.3"
 
 # Define commands to run within the test environments
@@ -222,18 +219,22 @@ run-flaky-tests = { cmd = "pytest -m flaky --run-flaky --run-network-tests --ver
 [tool.pixi.environments]
 min-deps = ["dev", "test", "hdf", "hdf5-lib"] # VirtualiZarr/conftest.py using h5py, so the minimum set of dependencies for testing still includes hdf libs
 # Inherit from min-deps to get all the test commands, along with optional dependencies
-test = ["dev", "test", "remote", "hdf", "fits", "hdf4", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "zarr", "py314"]
-test-py312 = ["dev", "test", "remote", "hdf", "fits", "hdf4", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "tiff", "grib", "zarr", "py312"] # test against python 3.13
-test-py313 = ["dev", "test", "remote", "hdf", "fits", "hdf4", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "tiff", "grib", "zarr", "py313"] # test against python 3.13
-test-py314 = ["dev", "test", "remote", "hdf", "fits", "hdf4", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "zarr", "py314"] # test against python 3.14
-minio = ["dev", "remote", "hdf", "fits", "hdf4", "icechunk", "kerchunk", "hdf5-lib", "py314", "zarr", "minio"]
-minimum-versions = ["dev", "test", "remote", "hdf", "fits", "hdf4", "tiff", "grib", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "zarr","minimum-versions", "py312"]
+test = ["dev", "test", "remote", "hdf", "fits", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "zarr", "py314"]
+test-py312 = ["dev", "test", "remote", "hdf", "fits", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "tiff", "grib", "zarr", "py312"] # test against python 3.13
+test-py313 = ["dev", "test", "remote", "hdf", "fits", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "tiff", "grib", "zarr", "py313"] # test against python 3.13
+test-py314 = ["dev", "test", "remote", "hdf", "fits", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "zarr", "py314"] # test against python 3.14
+minio = ["dev", "remote", "hdf", "fits", "icechunk", "kerchunk", "hdf5-lib", "py314", "zarr", "minio"]
+minimum-versions = ["dev", "test", "remote", "hdf", "fits", "tiff", "grib", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "zarr","minimum-versions", "py312"]
 upstream = ["dev", "test", "hdf", "hdf5-lib", "fits", "icechunk-dev", "upstream-overlay", "zarr", "py313"]
-all = ["dev", "test", "remote", "hdf", "fits", "hdf4", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "tiff", "grib", "zarr", "all_parsers", "all_writers", "py313"]
-docs = ["docs", "dev", "remote", "hdf", "fits", "hdf4", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "tiff", "grib","zarr", "py313"]
+all = ["dev", "test", "remote", "hdf", "fits", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "tiff", "grib", "zarr", "all_parsers", "all_writers", "py313"]
+docs = ["docs", "dev", "remote", "hdf", "fits", "icechunk", "kerchunk", "kerchunk_parquet", "hdf5-lib", "tiff", "grib","zarr", "py313"]
 
 [tool.pixi.dependencies]
 pytest = "*"
+# botocore (needed by s3fs, through aiobotocore) requires python-dateutil<3.0.0. Without
+# this, conda installs python-dateutil 3, no botocore fits, and the PyPI solve backtracks
+# to s3fs 0.3.5, which fails to build.
+python-dateutil = "<3"
 
 # Define commands to run within the docs environment
 [tool.pixi.feature.docs.tasks]
@@ -267,9 +268,9 @@ module = [
     "gribberish.*",
     "s3fs.*",
     "h5py",
-    "kerchunk.*",
     "minio",
     "numcodecs.*",
+    "pyhdf.*",
     "ujson",
     "zarr",
     "requests",
@@ -280,7 +281,7 @@ ignore_missing_imports = true
 # Same as Black.
 line-length = 88
 indent-width = 4
-target-version = "py310"
+target-version = "py312"
 
 # force-exclude so the patterns below are honoured even when pre-commit
 # passes excluded files explicitly on the command line.
@@ -334,7 +335,7 @@ exclude_lines = [
 ]
 
 [tool.pytest.ini_options]
-addopts = ["--doctest-modules", "--ignore=examples"]
+addopts = ["--doctest-modules", "--ignore=examples", "--ignore=virtualizarr/tests/data"]
 # See https://pytest-asyncio.readthedocs.io/en/latest/concepts.html#asyncio-event-loops
 # Explicitly set asyncio_default_fixture_loop_scope to eliminate the following warning:
 #

@@ -25,6 +25,7 @@ from virtualizarr.manifests import (
 from virtualizarr.manifests.manifest import validate_and_normalize_path_to_uri
 from virtualizarr.parsers.utils import construct_manifest_group_tree
 from virtualizarr.parsers.zarr.common import (
+    METADATA_KEY_NAMES,
     ObstoreStore,
     _run_async,
     chunk_entries_to_manifest,
@@ -445,7 +446,7 @@ async def _construct_manifest_array(
     for member, entry in index.items():
         if not member.startswith(chunks_prefix):
             continue
-        if member.endswith(on_disk_format.metadata_key_names):
+        if member.endswith(METADATA_KEY_NAMES):
             continue
         chunk_keys.append(member[len(chunks_prefix) :])
         offsets.append(entry.data_offset)

@@ -32,11 +32,15 @@ from virtualizarr.types import ChunkKey
 from virtualizarr.utils import soft_import
 
 h5py = soft_import("h5py", "reading hdf files", strict=False)
+imagecodecs = soft_import(
+    "imagecodecs", "For reading hdf files with filters", strict=False
+)
 
 
 if TYPE_CHECKING:
     from h5py import Dataset as H5Dataset
     from h5py import Group as H5Group
+    from h5py import h5t
 
 
 LINKS_REFERENCES_CONVENTION = {
@@ -93,6 +97,22 @@ def _get_fill_value(dataset: H5Dataset):
         return raw
 
 
+def _check_h5py_type(dtype: np.dtype, name: str) -> None:
+    """
+    Raise a ValueError for a compound type that h5py doesn't read correctly.
+
+    h5py gives a compound type overlapping fields if NumPy has no type of the same size
+    for one of its members, such as a bfloat16. Reading it then needs more space than
+    the array has.
+    """
+    # TODO Remove once h5py has released https://github.com/h5py/h5py/pull/3041
+    if h5py.h5t.py_create(dtype).get_size() != dtype.itemsize:
+        raise ValueError(
+            f"The HDF5 {name} has a compound type with a member that NumPy has no "
+            f"equivalent type for, so h5py can't read it correctly: {dtype}"
+        )
+
+
 def _construct_manifest_array(
     filepath: str,
     dataset: H5Dataset,
@@ -129,6 +149,7 @@ def _construct_manifest_array(
         dataset, links_and_references, squeeze_attributes=squeeze_attributes
     )
     dtype = dataset.dtype
+    _check_h5py_type(dtype, name=f"dataset {posixpath.basename(dataset.name)!r}")
 
     # HDF5 variable-length strings use numpy object dtype, which zarr v3 cannot
     # resolve automatically. Map to StringDType which zarr maps to VariableLengthUTF8.
@@ -338,6 +359,8 @@ def _construct_manifest_group(
                     continue
             item = g[key]
             if isinstance(item, h5py.Dataset):
+                if item.dtype.hasobject:  # its values are read while parsing
+                    _check_chunk_sizes(item, reader)
                 arrays[key] = _construct_manifest_array(
                     filepath,
                     item,
@@ -521,6 +544,16 @@ class HDFParser:
         return ManifestStore(registry=registry, group=manifest_group)
 
 
+def _stored_chunks(dataset: H5Dataset) -> list:
+    """List the coordinates, offset and size of each stored chunk of an HDF5 dataset."""
+    dsid = dataset.id
+    if callable(getattr(dsid, "chunk_iter", None)):
+        chunks: list = []
+        dsid.chunk_iter(chunks.append)
+        return chunks
+    return [dsid.get_chunk_info(i) for i in range(dsid.get_num_chunks())]
+
+
 def _dataset_chunk_manifest(
     filepath: str,
     dataset: H5Dataset,
@@ -568,11 +601,7 @@ def _dataset_chunk_manifest(
             chunk_entries = {chunk_key: chunk_entry}
             chunk_manifest = ChunkManifest(entries=chunk_entries)
     else:
-        if callable(getattr(dsid, "chunk_iter", None)):
-            chunk_infos: list = []
-            dsid.chunk_iter(chunk_infos.append)
-        else:
-            chunk_infos = [dsid.get_chunk_info(i) for i in range(dsid.get_num_chunks())]
+        chunk_infos = _stored_chunks(dataset)
         if not chunk_infos:
             chunk_manifest = ChunkManifest(entries={}, shape=dataset.shape)
         else:
@@ -619,6 +648,75 @@ def _vlen_string_chunk_shape(dataset: H5Dataset) -> tuple[int, ...]:
     shape = dataset.shape
     chunks = dataset.chunks if dataset.chunks is not None else shape
     return tuple(max(min(c, s), 1) for c, s in zip(chunks, shape))
+
+
+def _stored_item_size(h5_type: h5t.TypeID, address_size: int) -> int:
+    """
+    Size in bytes of one element of an HDF5 dataset in the file.
+
+    HDF5 reports the size of an element in memory, which is different for
+    variable-length values and references, also as part of a compound or array type.
+    """
+    type_class = h5_type.get_class()
+    if type_class == h5py.h5t.VLEN or (
+        type_class == h5py.h5t.STRING and h5_type.is_variable_str()
+    ):
+        # A 4-byte length, then where the value is: an address and a 4-byte index
+        return 4 + address_size + 4
+    if type_class == h5py.h5t.REFERENCE:
+        # An address, and for a region reference also a 4-byte index
+        is_region = h5_type.equal(h5py.h5t.STD_REF_DSETREG)
+        return address_size + (4 if is_region else 0)
+    if type_class == h5py.h5t.COMPOUND:
+        members = [h5_type.get_member_type(n) for n in range(h5_type.get_nmembers())]
+        return h5_type.get_size() + sum(
+            _stored_item_size(member, address_size) - member.get_size()
+            for member in members
+        )
+    if type_class == h5py.h5t.ARRAY:
+        item_size = _stored_item_size(h5_type.get_super(), address_size)
+        return math.prod(h5_type.get_array_dims()) * item_size
+    return h5_type.get_size()
+
+
+def _check_chunk_sizes(dataset: H5Dataset, reader: ReadableFile) -> None:
+    """
+    Raise an error if a stored chunk of an HDF5 dataset has the wrong size.
+
+    Call this before reading values with h5py. HDF5 itself only checks that a chunk
+    decompresses to the right size from version 2.2.0, and h5py's wheels include an
+    older one.
+    """
+    if dataset.chunks is None:
+        return
+
+    plist = dataset.id.get_create_plist()
+    filters = [plist.get_filter(n)[0] for n in range(plist.get_nfilters())]
+    # h5py lists a filter once even if it is applied twice
+    unique_filters = dict.fromkeys(filters)
+    codecs = dict(zip(unique_filters, codecs_from_dataset(dataset), strict=True))
+    address_size, _ = dataset.file.id.get_create_plist().get_sizes()
+    item_size = _stored_item_size(dataset.id.get_type(), address_size)
+    expected_size = math.prod(dataset.chunks) * item_size
+
+    for chunk in _stored_chunks(dataset):
+        name = f"The chunk at byte {chunk.byte_offset} of dataset {dataset.name!r}"
+        reader.seek(chunk.byte_offset)
+        data = reader.read(chunk.size)
+        for n, filter_id in reversed(list(enumerate(filters))):
+            skipped = chunk.filter_mask >> n & 1
+            if skipped or filter_id == h5py.h5z.FILTER_SHUFFLE:  # keeps the size
+                continue
+            try:
+                if filter_id == h5py.h5z.FILTER_LZF:
+                    # LZF data doesn't include the size that it decompresses to
+                    data = imagecodecs.lzf_decode(data, out=expected_size)
+                else:
+                    data = codecs[filter_id].decode(data)
+            except Exception as e:
+                raise ValueError(f"{name} can't be decoded.") from e
+        if (size := memoryview(data).nbytes) != expected_size:
+            raise ValueError(f"{name} has {size} bytes instead of {expected_size}.")
 
 
 def _inlined_vlen_string_manifest(
@@ -747,6 +845,11 @@ def _read_compound(
     """
     import h5py
 
+    if dataset.is_virtual:
+        raise NotImplementedError(
+            f"HDFParser can't read the values of {dataset.name!r} while parsing, because "
+            "it is an HDF5 virtual dataset, whose chunks belong to other datasets."
+        )
     raw = dataset[()] if dataset.shape == () else dataset[...]
     fields: list[tuple[str, np.dtype]] = []
     columns: dict[str, np.ndarray] = {}
@@ -827,6 +930,52 @@ def _inlined_array_manifest(
     )
 
 
+def _attached_scales(dataset: H5Dataset) -> list[list[H5Dataset]]:
+    """
+    Find the dimension scales attached to each dimension of an HDF5 dataset.
+
+    The attribute DIMENSION_LIST holds a list of references to them for each dimension.
+    This reads it directly, because h5py's ``dataset.dims`` raises an error if a scale
+    was never saved in the file (https://github.com/h5py/h5py/issues/2412).
+    """
+    scales: list[list[H5Dataset]] = [[] for _ in dataset.shape]
+    if "DIMENSION_LIST" not in dataset.attrs:
+        return scales
+    attribute = dataset.attrs.get_id("DIMENSION_LIST")
+    list_dtype = h5py.check_vlen_dtype(attribute.dtype)
+    if (
+        attribute.shape != (len(scales),)
+        or list_dtype is None
+        or h5py.check_ref_dtype(list_dtype) is not h5py.Reference
+    ):
+        return scales
+    for attached, references in zip(scales, dataset.attrs["DIMENSION_LIST"]):
+        for reference in references:
+            try:
+                attached.append(dataset.file[reference])
+            except (KeyError, ValueError):  # the scale isn't in the file
+                continue
+    return scales
+
+
+def _is_dimension_scale(dataset: H5Dataset) -> bool:
+    """
+    Whether an HDF5 dataset is a dimension scale.
+
+    The HDF5 library only recognizes one if its attribute CLASS is the string
+    "DIMENSION_SCALE", null-terminated and so stored in 16 bytes.
+    """
+    if "CLASS" not in dataset.attrs:
+        return False
+    string_type = dataset.attrs.get_id("CLASS").get_type()
+    return (
+        string_type.get_class() == h5py.h5t.STRING
+        and string_type.get_strpad() == h5py.h5t.STR_NULLTERM
+        and string_type.get_size() == 16
+        and np.ravel(dataset.attrs["CLASS"]).tolist() == [b"DIMENSION_SCALE"]
+    )
+
+
 def _dataset_dims(dataset: H5Dataset, group: str = "/") -> list[str]:
     """
     Get a list of dimension scale names attached to input HDF5 dataset.
@@ -849,14 +998,12 @@ def _dataset_dims(dataset: H5Dataset, group: str = "/") -> list[str]:
         List with HDF5 path names of dimension scales attached to input
         dataset.
     """
-    import h5py
-
     dims: list[str] = []
 
-    for n in range(len(dataset.shape)):
-        if (num_scales := len(dataset.dims[n])) == 1:
-            dims.append(str(dataset.dims[n][0].name))
-        elif h5py.h5ds.is_scale(dataset.id):
+    for n, scales in enumerate(_attached_scales(dataset)):
+        if (num_scales := len(scales)) == 1:
+            dims.append(str(scales[0].name))
+        elif _is_dimension_scale(dataset):
             dims.append(str(dataset.name))
         elif num_scales > 1:
             raise ValueError(
@@ -915,9 +1062,11 @@ def _extract_attrs(
     attrs = {}
     path = _reference_path(h5obj) if links_and_references else None
 
-    for n, v in h5obj.attrs.items():
+    for n in h5obj.attrs:
         if n in _HIDDEN_ATTRS:
             continue
+        _check_h5py_type(h5obj.attrs.get_id(n).dtype, name=f"attribute {n!r}")
+        v = h5obj.attrs[n]
         if path is not None:
             if isinstance(v, h5py.Reference) and not isinstance(
                 v, h5py.RegionReference

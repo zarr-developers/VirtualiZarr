@@ -1,7 +1,10 @@
+import itertools
+
 import numpy as np
 import obstore as obs
 import pytest
 import xarray as xr
+import zarr
 from zarr.core.metadata.v3 import ArrayV3Metadata
 
 from conftest import (
@@ -15,7 +18,10 @@ from virtualizarr.manifests import (
     ManifestGroup,
     ManifestStore,
 )
-from virtualizarr.manifests.indexing import SubChunkIndexingError
+from virtualizarr.manifests.indexing import (
+    SubChunkIndexingError,
+    _uncompressed_sub_chunk_axis,
+)
 
 
 class TestInit:
@@ -1446,6 +1452,39 @@ class TestSubChunkSlicingUncompressed:
         }
         assert sliced.manifest.dict() == expected
 
+    def test_axis_0_slice_of_inlined_chunk(self, array_v3_metadata):
+        # Inlined chunks of an uncompressed array hold raw bytes, so they are
+        # trimmed to the same sub-range as the virtual chunk references.
+        metadata = array_v3_metadata(
+            shape=(4, 4),
+            chunks=(4, 2),
+            data_type=np.dtype("float64"),
+            codecs=[self.BYTES_CODEC],
+        )
+        inlined_chunk = np.arange(8, dtype="<f8").reshape(4, 2)
+        manifest = ChunkManifest(
+            entries={
+                "0.0": {
+                    "path": "",
+                    "offset": 0,
+                    "length": inlined_chunk.nbytes,
+                    "data": inlined_chunk.tobytes(),
+                },
+                "0.1": {"path": "/foo.nc", "offset": 1000, "length": 64},
+            }
+        )
+        marr = ManifestArray(metadata=metadata, chunkmanifest=manifest)
+
+        sliced = marr[1:3, :]
+
+        assert sliced.shape == (2, 4)
+        assert sliced.manifest._inlined == {(0, 0): inlined_chunk[1:3].tobytes()}
+        assert sliced.manifest.dict()["0.1"] == {
+            "path": "file:///foo.nc",
+            "offset": 1000 + 16,
+            "length": 32,
+        }
+
     @pytest.mark.parametrize(
         "indexer, reason",
         [
@@ -1547,6 +1586,123 @@ class TestSubChunkSlicingUncompressed:
         with pytest.raises(SubChunkIndexingError, match="split individual chunks"):
             marr[1:3, :]
 
+    # Leading axes with chunk length 1 don't affect byte order within a chunk, so the
+    # eligible axis is the first axis *in storage order* with chunk length > 1. E.g. one
+    # time step per chunk, then a (level, y, x) block.
+
+    @pytest.mark.parametrize(
+        "shape, chunks, indexer, expected_shape, expected_chunks, expected_entries",
+        [
+            # level stride = 3 * 4 * 8 = 96 bytes; chunk = 5 * 96 = 480 bytes
+            (
+                (1, 5, 3, 4),
+                (1, 5, 3, 4),
+                np.s_[:, 0:1, :, :],
+                (1, 1, 3, 4),
+                (1, 1, 3, 4),
+                {"0.0.0.0": {"offset": 1000, "length": 96}},
+            ),
+            (
+                (1, 5, 3, 4),
+                (1, 5, 3, 4),
+                np.s_[:, 2:5, :, :],
+                (1, 3, 3, 4),
+                (1, 3, 3, 4),
+                {"0.0.0.0": {"offset": 1000 + 2 * 96, "length": 3 * 96}},
+            ),
+            # several time chunks, each sliced the same way
+            (
+                (2, 5, 3, 4),
+                (1, 5, 3, 4),
+                np.s_[:, 4:5, :, :],
+                (2, 1, 3, 4),
+                (1, 1, 3, 4),
+                {
+                    "0.0.0.0": {"offset": 1000 + 4 * 96, "length": 96},
+                    "1.0.0.0": {"offset": 1000 + 480 + 4 * 96, "length": 96},
+                },
+            ),
+        ],
+    )
+    def test_sub_chunk_first_axis_with_chunk_length_gt_1(
+        self,
+        array_v3_metadata,
+        shape,
+        chunks,
+        indexer,
+        expected_shape,
+        expected_chunks,
+        expected_entries,
+    ):
+        marr = self._uncompressed_marr(array_v3_metadata, shape=shape, chunks=chunks)
+
+        sliced = marr[indexer]
+
+        assert sliced.shape == expected_shape
+        assert sliced.metadata.chunks == expected_chunks
+        expected = {
+            k: {"path": "file:///foo.nc", **v} for k, v in expected_entries.items()
+        }
+        assert sliced.manifest.dict() == expected
+
+    def test_sub_chunk_leading_axis_with_chunk_length_1_is_skipped_in_f_order(
+        self, array_v3_metadata
+    ):
+        # F-order storage order is (2, 1, 0). Axis 2 has chunk length 1, so the first
+        # axis in storage order with chunk length > 1 is axis 1.
+        marr = self._uncompressed_marr(
+            array_v3_metadata,
+            shape=(3, 5, 1),
+            chunks=(3, 5, 1),
+            codecs=[
+                {"name": "transpose", "configuration": {"order": [2, 1, 0]}},
+                self.BYTES_CODEC,
+            ],
+        )
+
+        sliced = marr[:, 1:3, :]
+
+        # axis-1 stride in storage = 3 * 8 = 24 bytes
+        assert sliced.shape == (3, 2, 1)
+        assert sliced.manifest.dict() == {
+            "0.0.0": {
+                "path": "file:///foo.nc",
+                "offset": 1000 + 24,
+                "length": 2 * 24,
+            }
+        }
+
+    def test_sub_chunk_later_axis_still_raises_after_first_nontrivial_axis(
+        self, array_v3_metadata
+    ):
+        # Axis 1 is the eligible axis; axis 2 has interleaved bytes and still can't be sliced.
+        marr = self._uncompressed_marr(
+            array_v3_metadata, shape=(1, 5, 3, 4), chunks=(1, 5, 3, 4)
+        )
+        with pytest.raises(SubChunkIndexingError, match="split individual chunks"):
+            marr[:, :, 1:2, :]
+
+    def test_all_chunk_lengths_1_falls_back_to_first_storage_axis(
+        self, array_v3_metadata
+    ):
+        # With chunk length 1 everywhere there is nothing to split within a chunk, so the
+        # first axis in storage order is returned and slicing is just chunk-aligned.
+        marr = self._uncompressed_marr(array_v3_metadata, shape=(4, 3), chunks=(1, 1))
+        assert _uncompressed_sub_chunk_axis(marr.metadata) == 0
+
+        f_order = self._uncompressed_marr(
+            array_v3_metadata,
+            shape=(4, 3),
+            chunks=(1, 1),
+            codecs=self.F_ORDER_2D_CODECS,
+        )
+        assert _uncompressed_sub_chunk_axis(f_order.metadata) == 1
+
+        sliced = marr[1:3, :]
+        assert sliced.shape == (2, 3)
+        assert sliced.metadata.chunks == (1, 1)
+        assert sliced.manifest.dict()["0.0"]["offset"] == 1000 + 3 * 8
+
 
 def test_to_xarray(array_v3_metadata):
     chunks = (5, 10)
@@ -1583,3 +1739,193 @@ def test_to_virtual_variable_preserves_inlined(array_v3_metadata):
     marr = ManifestArray(metadata=metadata, chunkmanifest=manifest)
     vv = marr.to_virtual_variable()
     assert vv.data.manifest._inlined == {(0,): b"aaaa", (1,): b"bbbb"}
+
+
+def _chunked_on_disk(tmp_path, data, chunks, metadata_factory, codecs=None):
+    """A ManifestArray over a raw file holding data's chunks one after another, each in C order."""
+    filepath = str(tmp_path / "chunks.bin")
+    grid = [range(0, n, c) for n, c in zip(data.shape, chunks)]
+    entries = {}
+    with open(filepath, "wb") as f:
+        for starts in itertools.product(*grid):
+            block = data[tuple(slice(s, s + c) for s, c in zip(starts, chunks))]
+            # pad a partial edge chunk to the full chunk shape, as zarr expects
+            full = np.zeros(chunks, dtype=data.dtype)
+            full[tuple(slice(0, n) for n in block.shape)] = block
+            key = ".".join(str(s // c) for s, c in zip(starts, chunks))
+            entries[key] = {"path": filepath, "offset": f.tell(), "length": full.nbytes}
+            f.write(full.tobytes())
+    metadata = metadata_factory(
+        shape=data.shape,
+        chunks=chunks,
+        data_type=data.dtype,
+        dimension_names=[f"d{i}" for i in range(data.ndim)],
+        codecs=codecs,
+    )
+    return ManifestArray(
+        metadata=metadata, chunkmanifest=ChunkManifest(entries=entries)
+    )
+
+
+def _read(marr, registry):
+    store = ManifestStore(group=ManifestGroup(arrays={"v": marr}), registry=registry)
+    return zarr.open_array(store, path="v", mode="r", zarr_format=3)[...]
+
+
+def _transpose_codecs(marr):
+    return [c for c in marr.metadata.to_dict()["codecs"] if c["name"] == "transpose"]
+
+
+class TestTranspose:
+    @pytest.mark.parametrize(
+        "shape, chunks",
+        [
+            ((4, 6), (4, 6)),
+            ((4, 6), (1, 6)),
+            ((4, 6), (2, 3)),
+            ((5, 7), (2, 3)),
+            ((3, 4, 5), (3, 4, 5)),
+            ((3, 4, 5), (1, 4, 5)),
+            ((3, 4, 5), (3, 1, 5)),
+            ((2, 3, 4), (1, 3, 2)),
+        ],
+    )
+    def test_values(self, tmp_path, array_v3_metadata, local_registry, shape, chunks):
+        data = np.arange(np.prod(shape), dtype="int32").reshape(shape)
+        marr = _chunked_on_disk(tmp_path, data, chunks, array_v3_metadata)
+        for axes in itertools.permutations(range(len(shape))):
+            transposed = marr.transpose(axes)
+            assert transposed.shape == tuple(shape[a] for a in axes)
+            assert transposed.metadata.dimension_names == tuple(f"d{a}" for a in axes)
+            np.testing.assert_array_equal(
+                _read(transposed, local_registry), np.transpose(data, axes)
+            )
+
+    @pytest.mark.parametrize(
+        "chunks, axes, needs_codec",
+        [
+            # one chunk: the bytes are in the old order, so a codec is needed
+            ((4, 6), (1, 0), True),
+            # a chunk is one row: only the chunk keys change
+            ((1, 6), (1, 0), False),
+            ((3, 1, 5), (1, 0, 2), False),
+            # the axes a chunk extends along keep their order
+            ((1, 4, 5), (1, 2, 0), False),
+            ((1, 4, 5), (0, 2, 1), True),
+        ],
+    )
+    def test_codec_only_when_needed(self, array_v3_metadata, chunks, axes, needs_codec):
+        shape = tuple(c * 2 if c > 1 else 3 for c in chunks)
+        metadata = array_v3_metadata(shape=shape[: len(chunks)], chunks=chunks)
+        grid = tuple(-(-n // c) for n, c in zip(metadata.shape, chunks))
+        n = int(np.prod(grid))
+        marr = ManifestArray(
+            metadata=metadata,
+            chunkmanifest=ChunkManifest.from_arrays(
+                paths=np.full(grid, "file:///foo.bin", dtype=np.dtypes.StringDType()),
+                offsets=np.arange(n, dtype="uint64").reshape(grid) * 100,
+                lengths=np.full(grid, 100, dtype="uint64"),
+            ),
+        )
+        transposed = marr.transpose(axes)
+        assert bool(_transpose_codecs(transposed)) == needs_codec
+        # each chunk keeps its byte range under its new key
+        np.testing.assert_array_equal(
+            transposed.manifest._offsets, np.transpose(marr.manifest._offsets, axes)
+        )
+
+    def test_transposing_back_removes_the_codec(
+        self, tmp_path, array_v3_metadata, local_registry
+    ):
+        data = np.arange(24, dtype="int32").reshape(2, 3, 4)
+        marr = _chunked_on_disk(tmp_path, data, (2, 3, 4), array_v3_metadata)
+        once = marr.transpose((2, 0, 1))
+        assert _transpose_codecs(once)
+        twice = once.transpose((1, 2, 0))
+        assert not _transpose_codecs(twice)
+        assert twice.metadata == marr.metadata
+        np.testing.assert_array_equal(_read(twice, local_registry), data)
+
+    def test_existing_transpose_codec(
+        self, tmp_path, array_v3_metadata, local_registry
+    ):
+        # Fortran-ordered chunks, as an HDF5 or Zarr v2 array with order "F" has
+        data = np.arange(24, dtype="int32").reshape(4, 6)
+        filepath = str(tmp_path / "fortran.bin")
+        with open(filepath, "wb") as f:
+            f.write(np.asfortranarray(data).tobytes(order="F"))
+        metadata = array_v3_metadata(
+            shape=(4, 6),
+            chunks=(4, 6),
+            data_type=data.dtype,
+            codecs=[
+                {"name": "transpose", "configuration": {"order": [1, 0]}},
+                ARRAYBYTES_CODEC,
+            ],
+        )
+        marr = ManifestArray(
+            metadata=metadata,
+            chunkmanifest=ChunkManifest(
+                entries={"0.0": {"path": filepath, "offset": 0, "length": data.nbytes}}
+            ),
+        )
+        np.testing.assert_array_equal(_read(marr, local_registry), data)
+        transposed = marr.T
+        # the two transposes cancel, so the chunk is read as it is stored
+        assert not _transpose_codecs(transposed)
+        np.testing.assert_array_equal(_read(transposed, local_registry), data.T)
+
+    def test_inlined_chunks(self, array_v3_metadata, local_registry):
+        data = np.arange(6, dtype="int32").reshape(2, 3)
+        metadata = array_v3_metadata(shape=(2, 3), chunks=(1, 3), data_type=data.dtype)
+        marr = ManifestArray(
+            metadata=metadata,
+            chunkmanifest=ChunkManifest(
+                entries={
+                    f"{i}.0": {
+                        "path": "",
+                        "offset": 0,
+                        "length": data[i].nbytes,
+                        "data": data[i].tobytes(),
+                    }
+                    for i in range(2)
+                }
+            ),
+        )
+        transposed = marr.transpose()
+        assert set(transposed.manifest._inlined) == {(0, 0), (0, 1)}
+        np.testing.assert_array_equal(_read(transposed, local_registry), data.T)
+
+    def test_numpy_and_xarray(self, manifest_array):
+        marr = manifest_array(shape=(4, 6), chunks=(1, 6))
+        assert np.transpose(marr).shape == (6, 4)
+        assert marr.T.shape == (6, 4)
+        assert marr.transpose(1, 0).shape == (6, 4)
+        if hasattr(np, "permute_dims"):
+            assert np.permute_dims(marr, (1, 0)).shape == (6, 4)
+        var = xr.Variable(("t", "c"), marr)
+        assert var.transpose("c", "t").shape == (6, 4)
+
+    def test_identity_returns_the_same_array(self, manifest_array):
+        marr = manifest_array(shape=(4, 6), chunks=(1, 6))
+        assert marr.transpose(0, 1) is marr
+
+    def test_bad_axes(self, manifest_array):
+        marr = manifest_array(shape=(4, 6), chunks=(1, 6))
+        with pytest.raises(ValueError):
+            marr.transpose(0, 0)
+        with pytest.raises(ValueError):
+            marr.transpose(0, 2)
+
+    def test_sharded(self, array_v3_metadata):
+        metadata = array_v3_metadata(
+            shape=(4, 6), chunks=(4, 6), codecs=[sharding_codec((2, 3))]
+        )
+        marr = ManifestArray(
+            metadata=metadata,
+            chunkmanifest=ChunkManifest(
+                entries={"0.0": {"path": "file:///foo", "offset": 0, "length": 100}}
+            ),
+        )
+        with pytest.raises(NotImplementedError, match="sharded"):
+            marr.transpose()

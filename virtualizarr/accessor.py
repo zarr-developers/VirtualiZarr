@@ -16,7 +16,10 @@ import xarray as xr
 
 from virtualizarr.manifests import ManifestArray
 from virtualizarr.types.kerchunk import KerchunkStoreRefs
-from virtualizarr.writers.kerchunk import dataset_to_kerchunk_refs
+from virtualizarr.writers.kerchunk import (
+    dataset_to_kerchunk_refs,
+    kerchunk_refs_to_parquet,
+)
 
 if TYPE_CHECKING:
     from icechunk import IcechunkStore  # type: ignore[import-not-found]
@@ -34,7 +37,7 @@ def warn_if_not_virtual(cls_name: Literal["Dataset", "DataTree"]):
                 case "DataTree":
                     all_vars = all_datatree_variables(self.dt)
 
-            if not any(isinstance(var.data, ManifestArray) for var in all_vars):
+            if not any(isinstance(var._data, ManifestArray) for var in all_vars):
                 warnings.warn(
                     f"Attempting to write an entirely non-virtual {cls_name} to a virtual references format - i.e. your `xarray.{cls_name}` contains zero `ManifestArray` objects. "
                     "This is almost certainly not intended, as the entire data contents will be duplicated rather than referenced. "
@@ -156,8 +159,8 @@ class _VirtualiZarrDatasetAccessor:
     @overload
     def to_kerchunk(
         self,
-        filepath: None,
-        format: Literal["dict"],
+        filepath: None = None,
+        format: Literal["dict"] = "dict",
         *,
         zarr_format: Literal[2, 3] = 2,
     ) -> KerchunkStoreRefs: ...
@@ -204,9 +207,8 @@ class _VirtualiZarrDatasetAccessor:
             Number of references to store in each reference file (default 100,000). Bigger values
             mean fewer read requests but larger memory footprint. Only available when `format` is 'parquet'.
         categorical_threshold
-            Encode urls as pandas.Categorical to reduce memory footprint if the ratio
-            of the number of unique urls to total number of refs for each variable
-            is greater than or equal to this number (default 10). Only available when `format` is 'parquet'.
+            Store each url in a reference file only once if there are more than this many references
+            for each unique url (default 10). Only available when `format` is 'parquet'.
         zarr_format
             The Zarr format of the metadata in the references (default 2). Format 2 writes
             `.zgroup`, `.zarray` and `.zattrs` keys. Format 3 writes `zarr.json` keys and chunk
@@ -237,16 +239,12 @@ class _VirtualiZarrDatasetAccessor:
 
             return None
         elif format == "parquet":
-            from kerchunk.df import refs_to_dataframe
+            if filepath is None:
+                raise ValueError("Filepath must be provided when format is 'parquet'")
 
-            if isinstance(filepath, Path):
-                url = str(filepath)
-            elif isinstance(filepath, str):
-                url = filepath
-
-            refs_to_dataframe(
+            kerchunk_refs_to_parquet(
                 refs,
-                url=url,
+                url=str(filepath),
                 record_size=record_size,
                 categorical_threshold=categorical_threshold,
             )
@@ -315,8 +313,8 @@ class _VirtualiZarrDatasetAccessor:
         In-memory (loadable) variables are included in the total using xarray's normal ``.nbytes`` method.
         """
         return sum(
-            var.data.nbytes_virtual
-            if isinstance(var.data, ManifestArray)
+            var._data.nbytes_virtual
+            if isinstance(var._data, ManifestArray)
             else var.nbytes
             for var in self.ds.variables.values()
         )
@@ -336,11 +334,12 @@ class _VirtualiZarrDatasetAccessor:
         >>> vds.vz.nrefs()  # doctest: +SKIP
         42
         """
-        return sum(
-            len(var.data.manifest)
-            for var in self.ds.variables.values()
-            if isinstance(var.data, ManifestArray)
-        )
+        total = 0
+        for var in self.ds.variables.values():
+            data = var._data
+            if isinstance(data, ManifestArray):
+                total += len(data.manifest)
+        return total
 
 
 @xr.register_dataset_accessor("vz")
