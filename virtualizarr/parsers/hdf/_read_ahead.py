@@ -104,6 +104,7 @@ class ChunkIndexReadAhead:
         self._base: int | None = None
         self._nodes: dict[int, bytes] = {}  # read ahead, by position in the file
         self._done: set[int] = set()  # nodes whose children are read ahead
+        self._failed = False  # whether a request to read ahead has failed
 
     def read(self, size: int = -1, /) -> bytes:
         position = self._reader.tell()
@@ -138,7 +139,7 @@ class ChunkIndexReadAhead:
     def _read_ahead(self, position: int, node: bytes) -> None:
         """Fetch every node under the one at position, a level at a time."""
         self._done.add(position)
-        if self._base is None:
+        if self._base is None or self._failed:
             return
         size = len(node)
         file_size = self._file_size()
@@ -161,7 +162,14 @@ class ChunkIndexReadAhead:
             # The nodes of a valid index don't overlap, so they fit in the file
             if not starts or fetched_bytes > file_size:
                 return
-            fetched = self._store.get_ranges(self._path, starts=starts, lengths=lengths)
+            try:
+                fetched = self._store.get_ranges(
+                    self._path, starts=starts, lengths=lengths
+                )
+            except Exception:
+                # Reading ahead is optional: h5py can still read the nodes itself
+                self._failed = True
+                return
             level = []
             for start, data in zip(starts, fetched):
                 data = bytes(data)

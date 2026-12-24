@@ -515,9 +515,13 @@ class HDFParser:
     read_ahead
         Read the chunk index of each chunked dataset ahead, a level at a time,
         with the nodes of a level fetched in parallel, instead of one node per
-        request as h5py walks it. On an object store this makes files whose
-        datasets have many chunks much faster to parse, and it doesn't change
-        the result. Used when the store has ``get_ranges`` and the reader is a
+        request as h5py walks it. The result is the same. On an object store
+        this makes parsing much faster if the index of a dataset is spread
+        through the file, as in files written in pieces. It makes parsing
+        slower if the indexes are stored close together, as in cloud-optimized
+        files, because it costs at least one more request for each dataset
+        with a large index. Off by default. Used when the store has
+        ``get_ranges`` and the reader is a
         [BlockStoreReader][obspec_utils.readers.BlockStoreReader] or
         [BufferedStoreReader][obspec_utils.readers.BufferedStoreReader].
     """
@@ -528,7 +532,7 @@ class HDFParser:
         drop_variables: Iterable[str] | None = None,
         reader_factory: ReaderFactory = BlockStoreReader,
         links_and_references: bool = False,
-        read_ahead: bool = True,
+        read_ahead: bool = False,
     ):
         self.group = group
         self.drop_variables = drop_variables
