@@ -119,12 +119,12 @@ class TestReadAhead:
             f["one"].id.chunk_iter(lambda info: None)
         assert len(store.get_ranges_calls) == calls
 
-    def test_off(self, written_in_pieces):
+    def test_off_by_default(self, written_in_pieces):
         _, filepath = written_in_pieces
         url = f"file://{filepath}"
         counting = CountingStore()
         registry = ObjectStoreRegistry({"file://": counting})
-        store = HDFParser(read_ahead=False)(url=url, registry=registry)
+        store = HDFParser()(url=url, registry=registry)
         assert len(store._group.arrays["one"].manifest._offsets) == 600
         # BlockStoreReader asks for one block at a time here; nothing is read ahead
         assert set(counting.get_ranges_calls) == {1}
@@ -135,7 +135,7 @@ class TestReadAhead:
             f.create_dataset("small", data=np.arange(10), chunks=(5,))
         counting = CountingStore()
         registry = ObjectStoreRegistry({"file://": counting})
-        HDFParser()(url=f"file://{filepath}", registry=registry)
+        HDFParser(read_ahead=True)(url=f"file://{filepath}", registry=registry)
         assert counting.head_calls == 1
         assert counting.get_ranges_calls == [1]
 
@@ -143,9 +143,34 @@ class TestReadAhead:
         _, filepath = written_in_pieces
         counting = CountingStore()
         registry = ObjectStoreRegistry({"file://": counting})
-        parser = HDFParser(reader_factory=EagerStoreReader)
+        parser = HDFParser(reader_factory=EagerStoreReader, read_ahead=True)
         parser(url=f"file://{filepath}", registry=registry)
         assert counting.get_ranges_calls == []
+
+    def test_failed_request_falls_back_to_normal_reads(self, written_in_pieces):
+        _, filepath = written_in_pieces
+
+        class FailsOnManyRanges(CountingStore):
+            """BlockStoreReader asks for one block at a time here, so only reading ahead fails."""
+
+            def get_ranges(self, path, *, starts, lengths, **kwargs):
+                if len(starts) > 1:
+                    self.get_ranges_calls.append(len(starts))
+                    raise OSError("simulated failure")
+                return super().get_ranges(
+                    path, starts=starts, lengths=lengths, **kwargs
+                )
+
+        url = f"file://{filepath}"
+        failing = FailsOnManyRanges()
+        results = []
+        for store, read_ahead in ((failing, True), (LocalStore(), False)):
+            registry = ObjectStoreRegistry({"file://": store})
+            parsed = HDFParser(read_ahead=read_ahead)(url=url, registry=registry)
+            results.append(_manifests(parsed))
+        assert results[0] == results[1]
+        # It isn't tried again for the other datasets
+        assert sum(n > 1 for n in failing.get_ranges_calls) == 1
 
     def test_without_get_ranges(self, written_in_pieces):
         _, filepath = written_in_pieces
@@ -162,7 +187,7 @@ class TestReadAhead:
 
         url = f"file://{filepath}"
         registry = ObjectStoreRegistry({"file://": NoGetRanges()})
-        parser = HDFParser(reader_factory=BufferedStoreReader)
+        parser = HDFParser(reader_factory=BufferedStoreReader, read_ahead=True)
         store = parser(url=url, registry=registry)
         assert len(store._group.arrays["one"].manifest._offsets) == 600
 
