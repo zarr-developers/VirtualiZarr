@@ -189,22 +189,25 @@ def test_parse_ignores_other_nodes():
     assert parse_chunk_index_node(b"TREE", 1000) is None
 
 
+def _index_node(level: int, children: list[int], node_size: int) -> bytes:
+    """A node of the chunk index of a 1D dataset."""
+    header = b"TREE" + struct.pack("<BBH", 1, level, len(children)) + b"\xff" * 16
+    # chunk size, filter mask, chunk offset, element offset, child address
+    body = b"".join(
+        struct.pack("<IIQQQ", 16, 0, 4 * i, 0, child)
+        for i, child in enumerate(children)
+    )
+    last_key = struct.pack("<IIQQ", 16, 0, 4 * len(children), 0)
+    return (header + body + last_key).ljust(node_size, b"\0")
+
+
 def test_repeated_children_are_fetched_once(tmp_path):
     """Every entry of each node points at the same node, one level down."""
     node_size, entries, root_level = 512, 8, 4
-
-    def node(level: int, child: int) -> bytes:
-        header = b"TREE" + struct.pack("<BBH", 1, level, entries) + b"\xff" * 16
-        # chunk size, filter mask, chunk offset, element offset, child address
-        body = b"".join(
-            struct.pack("<IIQQQ", 16, 0, 4 * i, 0, child) for i in range(entries)
-        )
-        last_key = struct.pack("<IIQQ", 16, 0, 4 * entries, 0)
-        return (header + body + last_key).ljust(node_size, b"\0")
-
     superblock = b"\x89HDF\r\n\x1a\n".ljust(node_size, b"\0")
     nodes = [
-        node(root_level - i, child=(i + 2) * node_size) for i in range(root_level + 1)
+        _index_node(root_level - i, [(i + 2) * node_size] * entries, node_size)
+        for i in range(root_level + 1)
     ]
     filepath = tmp_path / "repeated.bin"
     filepath.write_bytes(superblock + b"".join(nodes) + bytes(node_size))
@@ -217,3 +220,27 @@ def test_repeated_children_are_fetched_once(tmp_path):
     reader.read(node_size)
     # One block for the reader itself, then one node for each level below the root
     assert store.get_ranges_calls == [1] + [1] * root_level
+
+
+def test_limit_for_all_indexes_together(tmp_path):
+    """Each index fits in the file, but not all of them, because their nodes overlap."""
+    node_size, roots = 512, 8
+    superblock = b"\x89HDF\r\n\x1a\n".ljust(node_size, b"\0")
+    first_child = (roots + 1) * node_size
+    nodes = [
+        _index_node(1, [first_child + 16 * i, first_child + 16 * i + 8], node_size)
+        for i in range(roots)
+    ]
+    filepath = tmp_path / "overlapping.bin"
+    filepath.write_bytes(superblock + b"".join(nodes) + bytes(2 * node_size))
+
+    path = str(filepath).lstrip("/")
+    reader = ChunkIndexReadAhead(
+        BlockStoreReader(LocalStore(), path), LocalStore(), path
+    )
+    reader.read(8)
+    for i in range(roots):
+        reader.seek((i + 1) * node_size)
+        reader.read(node_size)
+    fetched_bytes = sum(len(node) for node in reader._nodes.values())
+    assert 0 < fetched_bytes <= filepath.stat().st_size

@@ -190,6 +190,9 @@
 - The check that `HDFParser` uses to recognize netCDF-4 files now reads the attributes of dimension scales itself, like
   the rest of the parser, and is no longer slow for groups that are deep inside others.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- What `HDFParser` reads ahead is now limited to the size of the file for all chunk indexes together, instead of for each
+  one, so that a malformed file with many arrays can't use up all memory.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Neither the tests nor the library itself need `kerchunk` any more. Roundtrip tests now read data back through a
   `ManifestStore`.
   By [Tom Nicholas](https://github.com/TomNicholas).
