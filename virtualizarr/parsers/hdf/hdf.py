@@ -814,6 +814,52 @@ def _inlined_array_manifest(
     )
 
 
+def _attached_scales(dataset: H5Dataset) -> list[list[H5Dataset]]:
+    """
+    Find the dimension scales attached to each dimension of an HDF5 dataset.
+
+    The attribute DIMENSION_LIST holds a list of references to them for each dimension.
+    This reads it directly, because h5py's ``dataset.dims`` raises an error if a scale
+    was never saved in the file (https://github.com/h5py/h5py/issues/2412).
+    """
+    scales: list[list[H5Dataset]] = [[] for _ in dataset.shape]
+    if "DIMENSION_LIST" not in dataset.attrs:
+        return scales
+    attribute = dataset.attrs.get_id("DIMENSION_LIST")
+    list_dtype = h5py.check_vlen_dtype(attribute.dtype)
+    if (
+        attribute.shape != (len(scales),)
+        or list_dtype is None
+        or h5py.check_ref_dtype(list_dtype) is not h5py.Reference
+    ):
+        return scales
+    for attached, references in zip(scales, dataset.attrs["DIMENSION_LIST"]):
+        for reference in references:
+            try:
+                attached.append(dataset.file[reference])
+            except (KeyError, ValueError):  # the scale isn't in the file
+                continue
+    return scales
+
+
+def _is_dimension_scale(dataset: H5Dataset) -> bool:
+    """
+    Whether an HDF5 dataset is a dimension scale.
+
+    The HDF5 library only recognizes one if its attribute CLASS is the string
+    "DIMENSION_SCALE", null-terminated and so stored in 16 bytes.
+    """
+    if "CLASS" not in dataset.attrs:
+        return False
+    string_type = dataset.attrs.get_id("CLASS").get_type()
+    return (
+        string_type.get_class() == h5py.h5t.STRING
+        and string_type.get_strpad() == h5py.h5t.STR_NULLTERM
+        and string_type.get_size() == 16
+        and np.ravel(dataset.attrs["CLASS"]).tolist() == [b"DIMENSION_SCALE"]
+    )
+
+
 def _dataset_dims(dataset: H5Dataset, group: str = "/") -> list[str]:
     """
     Get a list of dimension scale names attached to input HDF5 dataset.
@@ -836,14 +882,12 @@ def _dataset_dims(dataset: H5Dataset, group: str = "/") -> list[str]:
         List with HDF5 path names of dimension scales attached to input
         dataset.
     """
-    import h5py
-
     dims: list[str] = []
 
-    for n in range(len(dataset.shape)):
-        if (num_scales := len(dataset.dims[n])) == 1:
-            dims.append(str(dataset.dims[n][0].name))
-        elif h5py.h5ds.is_scale(dataset.id):
+    for n, scales in enumerate(_attached_scales(dataset)):
+        if (num_scales := len(scales)) == 1:
+            dims.append(str(scales[0].name))
+        elif _is_dimension_scale(dataset):
             dims.append(str(dataset.name))
         elif num_scales > 1:
             raise ValueError(

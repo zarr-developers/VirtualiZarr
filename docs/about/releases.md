@@ -72,6 +72,10 @@
   that file were silently treated as missing. References with missing chunks can now also be opened when both pandas 3 and
   `pyarrow` are installed.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` can now open HDF5 files in which a dimension scale was never saved, which failed with *"Unspecified error in
+  H5DSiterate_scales"* ([h5py/h5py#2412](https://github.com/h5py/h5py/issues/2412)). Such a dimension gets a
+  `phony_dim_N` name, like one without a scale.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Slicing an uncompressed virtual array within a single chunk now trims inlined chunks to the selected
   rows, as it already did for virtual chunk references. Previously the inlined chunk kept all of its
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
