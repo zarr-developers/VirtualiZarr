@@ -182,6 +182,9 @@
   [zizmor](https://docs.zizmor.sh/) on changes to the workflows and the Dependabot config, the test workflows now use
   a read-only token by default, and no workflow leaves checkout credentials on disk.
   By [Max Jones](https://github.com/maxrjones).
+- The check that `HDFParser` uses to recognize netCDF-4 files now reads the attributes of dimension scales itself, like
+  the rest of the parser, and is no longer slow for groups that are deep inside others.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Neither the tests nor the library itself need `kerchunk` any more. Roundtrip tests now read data back through a
   `ManifestStore`.
   By [Tom Nicholas](https://github.com/TomNicholas).

@@ -8,6 +8,7 @@ from typing import (
     TYPE_CHECKING,
     Callable,
     Iterable,
+    Iterator,
 )
 
 import numpy as np
@@ -1164,17 +1165,27 @@ def _is_netcdf4(group: H5Group) -> bool:
         return True
 
     def is_scale(obj) -> bool:
-        return isinstance(obj, h5py.Dataset) and obj.is_scale
+        return isinstance(obj, h5py.Dataset) and _is_dimension_scale(obj)
 
-    # visititems stops at the first result that isn't None
-    if group.visititems(lambda _, obj: is_scale(obj) or None):
-        return True
+    def hard_linked(parent: H5Group) -> Iterator[H5Dataset | H5Group]:
+        for key in parent:
+            if isinstance(parent.get(key, getlink=True), h5py.HardLink):
+                yield parent[key]
+
+    # visititems would open each object by its full path, which is slow for groups
+    # that are deep inside others
+    to_search, seen = [group], {_object_address(group)}
+    while to_search:
+        for obj in hard_linked(to_search.pop()):
+            if is_scale(obj):
+                return True
+            if isinstance(obj, h5py.Group) and _object_address(obj) not in seen:
+                seen.add(_object_address(obj))
+                to_search.append(obj)
     while group.name != "/":
         group = group.parent
-        for key in group:
-            is_hard_link = isinstance(group.get(key, getlink=True), h5py.HardLink)
-            if is_hard_link and is_scale(group[key]):
-                return True
+        if any(is_scale(obj) for obj in hard_linked(group)):
+            return True
     return False
 
 

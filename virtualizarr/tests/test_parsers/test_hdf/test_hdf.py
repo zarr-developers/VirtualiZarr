@@ -1020,6 +1020,22 @@ class TestOneElementAttributes:
         parsed = _parse(f"file://{filepath}", group=group)._group
         assert parsed.metadata.attributes["version"] == 2
 
+    def test_scales_found_without_h5py(self, tmp_path, monkeypatch):
+        # h5py's functions for dimension scales fail on some files, so HDFParser reads
+        # the attributes instead (https://github.com/h5py/h5py/issues/2412)
+        filepath = str(tmp_path / "scales.h5")
+        with h5py.File(filepath, "w") as f:
+            f.attrs["version"] = np.array([2])
+            f["x"] = np.arange(3)
+            f["x"].make_scale("x")
+            f["data"] = np.arange(3.0)
+            f["data"].dims[0].attach_scale(f["x"])
+        for name in ("get_num_scales", "is_scale", "iterate"):
+            monkeypatch.delattr(h5py.h5ds, name)
+        group = _parse(f"file://{filepath}")._group
+        assert group.metadata.attributes["version"] == 2
+        assert group.arrays["data"].metadata.dimension_names == ("x",)
+
     @pytest.mark.parametrize("dtype", [h5py.string_dtype(), "S"])
     def test_cf_attributes_decoded_outside_netcdf(self, tmp_path, dtype):
         filepath = str(tmp_path / "cf.h5")
