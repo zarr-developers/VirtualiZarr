@@ -119,6 +119,13 @@
 - `ENVIParser` now reads long header lines in time proportional to their length, where a line of many spaces could
   previously take seconds or more.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` now raises a `ValueError` if a file's links to groups would make it copy more than 10,000 groups and
+  arrays. It copies a group for each link to it, so if every group links to the next one twice, the number of copies
+  doubles with each level, and parsing could use up all memory. A group that links to itself, or to a group above it,
+  now raises the same error, where a hard link used to end in a `RecursionError`.
+  `HDFParser(links_and_references=True)` opens both kinds of file, because it records links instead of copying their
+  targets.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `HDF4Parser` now raises a `ValueError` for malformed files whose blocks form a loop, instead of never finishing.
   By [Tom Nicholas](https://github.com/TomNicholas).
 
