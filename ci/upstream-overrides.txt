@@ -9,13 +9,11 @@
 # out of the pixi workspace prevents every other env's lockfile solve (docs,
 # minimum-versions, etc.) from having to build them. See issue #995.
 xarray @ git+https://github.com/pydata/xarray
-universal_pathlib @ git+https://github.com/fsspec/universal_pathlib
 numcodecs @ git+https://github.com/zarr-developers/numcodecs
 ujson @ git+https://github.com/ultrajson/ultrajson
 zarr @ git+https://github.com/zarr-developers/zarr-python
 obspec_utils @ git+https://github.com/virtual-zarr/obspec-utils
 astropy @ git+https://github.com/astropy/astropy
 s3fs @ git+https://github.com/fsspec/s3fs
-kerchunk @ git+https://github.com/fsspec/kerchunk
 icechunk @ git+https://github.com/earth-mover/icechunk#subdirectory=icechunk-python
 virtual_tiff @ git+https://github.com/virtual-zarr/virtual-tiff

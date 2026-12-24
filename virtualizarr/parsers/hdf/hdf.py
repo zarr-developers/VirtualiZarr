@@ -11,11 +11,12 @@ from typing import (
     Any,
     Callable,
     Iterable,
+    Iterator,
 )
 
 import numpy as np
 from obspec_utils.protocols import ReadableFile
-from obspec_utils.readers import BlockStoreReader
+from obspec_utils.readers import BlockStoreReader, BufferedStoreReader
 from obspec_utils.registry import ObjectStoreRegistry
 
 from virtualizarr.codecs import zarr_codec_config_to_v3
@@ -28,6 +29,7 @@ from virtualizarr.manifests import (
 )
 from virtualizarr.manifests.manifest import INLINED_CHUNK_PATH
 from virtualizarr.manifests.utils import create_v3_array_metadata
+from virtualizarr.parsers.hdf._read_ahead import ChunkIndexReadAhead
 from virtualizarr.parsers.hdf.filters import codecs_from_dataset
 from virtualizarr.parsers.typing import ReaderFactory
 from virtualizarr.parsers.utils import encode_cf_fill_value
@@ -35,11 +37,15 @@ from virtualizarr.types import ChunkKey
 from virtualizarr.utils import soft_import
 
 h5py = soft_import("h5py", "reading hdf files", strict=False)
+imagecodecs = soft_import(
+    "imagecodecs", "For reading hdf files with filters", strict=False
+)
 
 
 if TYPE_CHECKING:
     from h5py import Dataset as H5Dataset
     from h5py import Group as H5Group
+    from h5py import h5t
 
 
 LINKS_REFERENCES_CONVENTION = {
@@ -80,6 +86,11 @@ _LINKS_AND_REFERENCES_HINT = (
     "Object References convention, pass HDFParser(links_and_references=True)."
 )
 
+# How many groups and arrays HDFParser may copy because the group that holds them is
+# linked again. The extra links themselves don't count: a file has to store each of
+# them, so there can't be more than fit in it.
+_MAX_COPIES = 10_000
+
 
 def _add_conventions(attrs: dict, *conventions: dict) -> None:
     """Register conventions in a node's zarr_conventions attribute, each once."""
@@ -112,11 +123,29 @@ def _get_fill_value(dataset: H5Dataset):
         return raw
 
 
+def _check_h5py_type(dtype: np.dtype, name: str) -> None:
+    """
+    Raise a ValueError for a compound type that h5py doesn't read correctly.
+
+    h5py gives a compound type overlapping fields if NumPy has no type of the same size
+    for one of its members, such as a bfloat16. Reading it then needs more space than
+    the array has.
+    """
+    # TODO Remove once h5py has released https://github.com/h5py/h5py/pull/3041
+    if h5py.h5t.py_create(dtype).get_size() != dtype.itemsize:
+        raise ValueError(
+            f"The HDF5 {name} has a compound type with a member that NumPy has no "
+            f"equivalent type for, so h5py can't read it correctly: {dtype}"
+        )
+
+
 def _construct_manifest_array(
     filepath: str,
     dataset: H5Dataset,
     group: str,
     links_and_references: bool = False,
+    *,
+    squeeze_attributes: bool,
     encode_bytes_attributes: bool = False,
 ) -> ManifestArray:
     """
@@ -133,6 +162,9 @@ def _construct_manifest_array(
     links_and_references
         Store a dataset of object references as the paths of their targets,
         following the draft Links and Object References convention.
+    squeeze_attributes
+        Write an attribute that is an array of one element as a scalar; see
+        `_extract_attrs`.
     encode_bytes_attributes
         Store attributes that hold bytes that aren't text as base64 strings; see
         `_extract_attrs`.
@@ -141,12 +173,22 @@ def _construct_manifest_array(
     -------
     ManifestArray
     """
+    if dataset.external:
+        # HDF5 would open these files by name, whether or not the registry covers them
+        raise NotImplementedError(
+            f"The values of dataset {dataset.name!r} are in other files, through HDF5's "
+            "external storage, which HDFParser doesn't support."
+        )
     chunks = _chunk_shape(dataset)
     codecs = codecs_from_dataset(dataset)
     attrs = _extract_attrs(
-        dataset, links_and_references, encode_bytes_attributes=encode_bytes_attributes
+        dataset,
+        links_and_references,
+        squeeze_attributes=squeeze_attributes,
+        encode_bytes_attributes=encode_bytes_attributes,
     )
     dtype = dataset.dtype
+    _check_h5py_type(dtype, name=f"dataset {posixpath.basename(dataset.name)!r}")
 
     # HDF5 variable-length strings use numpy object dtype, which zarr v3 cannot
     # resolve automatically. Map to StringDType which zarr maps to VariableLengthUTF8.
@@ -310,7 +352,9 @@ def _construct_manifest_group(
     drop_variables: Iterable[str] | None = None,
     links_and_references: bool = False,
     encode_bytes_attributes: bool = False,
+    _squeeze_attributes: bool | None = None,
     _seen: dict | None = None,
+    _copies: list[str] | None = None,
 ) -> ManifestGroup:
     """
     Construct a virtual Group from a HDF dataset.
@@ -319,12 +363,23 @@ def _construct_manifest_group(
     objects with more than one hard link, are recorded in the group's attributes
     following the draft Links and Object References convention, instead of being
     copied.
+
+    Otherwise a group is copied for each link to it, with everything below it. If each
+    group has two links to the next one, every level doubles the number of copies, so
+    this raises a ValueError after ``_MAX_COPIES`` of them.
+
+    An attribute that is an array of one element is written as a scalar if the
+    file is a netCDF-4 file. That is decided once, for the outermost group, and
+    passed to its subgroups as ``_squeeze_attributes``.
     """
     import h5py
 
     with h5py.File(reader, mode="r") as f:
         if not isinstance(g := f.get(group or "/"), h5py.Group):
             raise ValueError(f"Group {group!r} is not an HDF Group")
+        squeeze = _squeeze_attributes
+        if squeeze is None:
+            squeeze = _is_netcdf4(g)
 
         # Several of our test fixtures which use xr.tutorial data have
         # non coord dimensions serialized using big endian dtypes which are not
@@ -334,10 +389,23 @@ def _construct_manifest_group(
         non_coordinate_dimension_vars = _find_non_coord_dimension_vars(group=g)
         drop_variables = set(drop_variables or ()) | set(non_coordinate_dimension_vars)
         group_name = str(g.name)  # NOTE: this will always include leading "/"
-        # The objects already stored, so that a second hard link to one is a link
+        # The objects already stored, to recognize another link to one
         seen = {} if _seen is None else _seen
-        if links_and_references:
-            seen.setdefault(_object_address(g), group_name)
+        # The names of what is in such groups, which is copied for each extra link
+        copies = [] if _copies is None else _copies
+        address = _object_address(g)
+        if address in seen and not links_and_references:
+            copies.extend(g)
+            # A group inside itself would be copied without end
+            is_circular = PurePosixPath(group_name).is_relative_to(seen[address])
+            if is_circular or len(copies) > _MAX_COPIES:
+                raise ValueError(
+                    f"Group {group_name!r} is another link to {seen[address]!r}. HDFParser "
+                    "copies a group for each link to it, which would make more than "
+                    f"{_MAX_COPIES:,} copies of the groups and arrays in this file. To "
+                    "record the links instead, pass HDFParser(links_and_references=True)."
+                )
+        seen.setdefault(address, group_name)
         arrays = {}
         groups = {}
         links = {}
@@ -351,12 +419,15 @@ def _construct_manifest_group(
                     continue
             item = g[key]
             if isinstance(item, h5py.Dataset):
+                if item.dtype.hasobject:  # its values are read while parsing
+                    _check_chunk_sizes(item, reader)
                 arrays[key] = _construct_manifest_array(
                     filepath,
                     item,
                     group_name,
                     links_and_references,
-                    encode_bytes_attributes,
+                    squeeze_attributes=squeeze,
+                    encode_bytes_attributes=encode_bytes_attributes,
                 )
             elif isinstance(item, h5py.Group):
                 groups[key] = _construct_manifest_group(
@@ -365,10 +436,15 @@ def _construct_manifest_group(
                     group=str(Path(group) / key) if group is not None else key,
                     links_and_references=links_and_references,
                     encode_bytes_attributes=encode_bytes_attributes,
+                    _squeeze_attributes=squeeze,
                     _seen=seen,
+                    _copies=copies,
                 )
         attributes = _extract_attrs(
-            g, links_and_references, encode_bytes_attributes=encode_bytes_attributes
+            g,
+            links_and_references,
+            squeeze_attributes=squeeze,
+            encode_bytes_attributes=encode_bytes_attributes,
         )
         if links:
             _add_conventions(attributes, LINKS_REFERENCES_CONVENTION, REF_CONVENTION)
@@ -485,6 +561,18 @@ class HDFParser:
         already begins with ``base64:`` is written with the prefix ``_str_``, so
         that every value reads back as it was. Off by default, while the
         convention is settled; such an attribute then raises ``ValueError``.
+    read_ahead
+        Read the chunk index of each chunked dataset ahead, a level at a time,
+        with the nodes of a level fetched in parallel, instead of one node per
+        request as h5py walks it. The result is the same. On an object store
+        this makes parsing much faster if the index of a dataset is spread
+        through the file, as in files written in pieces. It makes parsing
+        slower if the indexes are stored close together, as in cloud-optimized
+        files, because it costs at least one more request for each dataset
+        with a large index. Off by default. Used when the store has
+        ``get_ranges`` and the reader is a
+        [BlockStoreReader][obspec_utils.readers.BlockStoreReader] or
+        [BufferedStoreReader][obspec_utils.readers.BufferedStoreReader].
     """
 
     def __init__(
@@ -494,12 +582,14 @@ class HDFParser:
         reader_factory: ReaderFactory = BlockStoreReader,
         links_and_references: bool = False,
         encode_bytes_attributes: bool = False,
+        read_ahead: bool = False,
     ):
         self.group = group
         self.drop_variables = drop_variables
         self.reader_factory = reader_factory
         self.links_and_references = links_and_references
         self.encode_bytes_attributes = encode_bytes_attributes
+        self.read_ahead = read_ahead
 
     def __call__(
         self,
@@ -524,6 +614,10 @@ class HDFParser:
         """
         store, path_in_store = registry.resolve(url)
         reader = self.reader_factory(store, path_in_store)
+        # Other readers may hold the whole file already, or not read from the store
+        reads_on_demand = isinstance(reader, (BlockStoreReader, BufferedStoreReader))
+        if self.read_ahead and reads_on_demand and hasattr(store, "get_ranges"):
+            reader = ChunkIndexReadAhead(reader, store, path_in_store)
         manifest_group = _construct_manifest_group(
             filepath=url,
             reader=reader,
@@ -534,6 +628,16 @@ class HDFParser:
         )
         # Convert to a manifest store
         return ManifestStore(registry=registry, group=manifest_group)
+
+
+def _stored_chunks(dataset: H5Dataset) -> list:
+    """List the coordinates, offset and size of each stored chunk of an HDF5 dataset."""
+    dsid = dataset.id
+    if callable(getattr(dsid, "chunk_iter", None)):
+        chunks: list = []
+        dsid.chunk_iter(chunks.append)
+        return chunks
+    return [dsid.get_chunk_info(i) for i in range(dsid.get_num_chunks())]
 
 
 def _dataset_chunk_manifest(
@@ -583,11 +687,7 @@ def _dataset_chunk_manifest(
             chunk_entries = {chunk_key: chunk_entry}
             chunk_manifest = ChunkManifest(entries=chunk_entries)
     else:
-        if callable(getattr(dsid, "chunk_iter", None)):
-            chunk_infos: list = []
-            dsid.chunk_iter(chunk_infos.append)
-        else:
-            chunk_infos = [dsid.get_chunk_info(i) for i in range(dsid.get_num_chunks())]
+        chunk_infos = _stored_chunks(dataset)
         if not chunk_infos:
             chunk_manifest = ChunkManifest(entries={}, shape=dataset.shape)
         else:
@@ -634,6 +734,75 @@ def _vlen_string_chunk_shape(dataset: H5Dataset) -> tuple[int, ...]:
     shape = dataset.shape
     chunks = dataset.chunks if dataset.chunks is not None else shape
     return tuple(max(min(c, s), 1) for c, s in zip(chunks, shape))
+
+
+def _stored_item_size(h5_type: h5t.TypeID, address_size: int) -> int:
+    """
+    Size in bytes of one element of an HDF5 dataset in the file.
+
+    HDF5 reports the size of an element in memory, which is different for
+    variable-length values and references, also as part of a compound or array type.
+    """
+    type_class = h5_type.get_class()
+    if type_class == h5py.h5t.VLEN or (
+        type_class == h5py.h5t.STRING and h5_type.is_variable_str()
+    ):
+        # A 4-byte length, then where the value is: an address and a 4-byte index
+        return 4 + address_size + 4
+    if type_class == h5py.h5t.REFERENCE:
+        # An address, and for a region reference also a 4-byte index
+        is_region = h5_type.equal(h5py.h5t.STD_REF_DSETREG)
+        return address_size + (4 if is_region else 0)
+    if type_class == h5py.h5t.COMPOUND:
+        members = [h5_type.get_member_type(n) for n in range(h5_type.get_nmembers())]
+        return h5_type.get_size() + sum(
+            _stored_item_size(member, address_size) - member.get_size()
+            for member in members
+        )
+    if type_class == h5py.h5t.ARRAY:
+        item_size = _stored_item_size(h5_type.get_super(), address_size)
+        return math.prod(h5_type.get_array_dims()) * item_size
+    return h5_type.get_size()
+
+
+def _check_chunk_sizes(dataset: H5Dataset, reader: ReadableFile) -> None:
+    """
+    Raise an error if a stored chunk of an HDF5 dataset has the wrong size.
+
+    Call this before reading values with h5py. HDF5 itself only checks that a chunk
+    decompresses to the right size from version 2.2.0, and h5py's wheels include an
+    older one.
+    """
+    if dataset.chunks is None:
+        return
+
+    plist = dataset.id.get_create_plist()
+    filters = [plist.get_filter(n)[0] for n in range(plist.get_nfilters())]
+    # h5py lists a filter once even if it is applied twice
+    unique_filters = dict.fromkeys(filters)
+    codecs = dict(zip(unique_filters, codecs_from_dataset(dataset), strict=True))
+    address_size, _ = dataset.file.id.get_create_plist().get_sizes()
+    item_size = _stored_item_size(dataset.id.get_type(), address_size)
+    expected_size = math.prod(dataset.chunks) * item_size
+
+    for chunk in _stored_chunks(dataset):
+        name = f"The chunk at byte {chunk.byte_offset} of dataset {dataset.name!r}"
+        reader.seek(chunk.byte_offset)
+        data = reader.read(chunk.size)
+        for n, filter_id in reversed(list(enumerate(filters))):
+            skipped = chunk.filter_mask >> n & 1
+            if skipped or filter_id == h5py.h5z.FILTER_SHUFFLE:  # keeps the size
+                continue
+            try:
+                if filter_id == h5py.h5z.FILTER_LZF:
+                    # LZF data doesn't include the size that it decompresses to
+                    data = imagecodecs.lzf_decode(data, out=expected_size)
+                else:
+                    data = codecs[filter_id].decode(data)
+            except Exception as e:
+                raise ValueError(f"{name} can't be decoded.") from e
+        if (size := memoryview(data).nbytes) != expected_size:
+            raise ValueError(f"{name} has {size} bytes instead of {expected_size}.")
 
 
 def _inlined_vlen_string_manifest(
@@ -762,6 +931,11 @@ def _read_compound(
     """
     import h5py
 
+    if dataset.is_virtual:
+        raise NotImplementedError(
+            f"HDFParser can't read the values of {dataset.name!r} while parsing, because "
+            "it is an HDF5 virtual dataset, whose chunks belong to other datasets."
+        )
     raw = dataset[()] if dataset.shape == () else dataset[...]
     fields: list[tuple[str, np.dtype]] = []
     columns: dict[str, np.ndarray] = {}
@@ -842,6 +1016,52 @@ def _inlined_array_manifest(
     )
 
 
+def _attached_scales(dataset: H5Dataset) -> list[list[H5Dataset]]:
+    """
+    Find the dimension scales attached to each dimension of an HDF5 dataset.
+
+    The attribute DIMENSION_LIST holds a list of references to them for each dimension.
+    This reads it directly, because h5py's ``dataset.dims`` raises an error if a scale
+    was never saved in the file (https://github.com/h5py/h5py/issues/2412).
+    """
+    scales: list[list[H5Dataset]] = [[] for _ in dataset.shape]
+    if "DIMENSION_LIST" not in dataset.attrs:
+        return scales
+    attribute = dataset.attrs.get_id("DIMENSION_LIST")
+    list_dtype = h5py.check_vlen_dtype(attribute.dtype)
+    if (
+        attribute.shape != (len(scales),)
+        or list_dtype is None
+        or h5py.check_ref_dtype(list_dtype) is not h5py.Reference
+    ):
+        return scales
+    for attached, references in zip(scales, dataset.attrs["DIMENSION_LIST"]):
+        for reference in references:
+            try:
+                attached.append(dataset.file[reference])
+            except (KeyError, ValueError):  # the scale isn't in the file
+                continue
+    return scales
+
+
+def _is_dimension_scale(dataset: H5Dataset) -> bool:
+    """
+    Whether an HDF5 dataset is a dimension scale.
+
+    The HDF5 library only recognizes one if its attribute CLASS is the string
+    "DIMENSION_SCALE", null-terminated and so stored in 16 bytes.
+    """
+    if "CLASS" not in dataset.attrs:
+        return False
+    string_type = dataset.attrs.get_id("CLASS").get_type()
+    return (
+        string_type.get_class() == h5py.h5t.STRING
+        and string_type.get_strpad() == h5py.h5t.STR_NULLTERM
+        and string_type.get_size() == 16
+        and np.ravel(dataset.attrs["CLASS"]).tolist() == [b"DIMENSION_SCALE"]
+    )
+
+
 def _dataset_dims(dataset: H5Dataset, group: str = "/") -> list[str]:
     """
     Get a list of dimension scale names attached to input HDF5 dataset.
@@ -864,14 +1084,12 @@ def _dataset_dims(dataset: H5Dataset, group: str = "/") -> list[str]:
         List with HDF5 path names of dimension scales attached to input
         dataset.
     """
-    import h5py
-
     dims: list[str] = []
 
-    for n in range(len(dataset.shape)):
-        if (num_scales := len(dataset.dims[n])) == 1:
-            dims.append(str(dataset.dims[n][0].name))
-        elif h5py.h5ds.is_scale(dataset.id):
+    for n, scales in enumerate(_attached_scales(dataset)):
+        if (num_scales := len(scales)) == 1:
+            dims.append(str(scales[0].name))
+        elif _is_dimension_scale(dataset):
             dims.append(str(dataset.name))
         elif num_scales > 1:
             raise ValueError(
@@ -893,10 +1111,24 @@ def _ref_object(reference, path: Callable) -> dict | None:
     return {"ref": {"node": path(reference)}} if reference else None
 
 
+# CF attributes that only ever have one value, and that xarray doesn't decode
+# correctly, or at all, if they are lists
+_SINGLE_VALUED_CF_ATTRS = {
+    "_FillValue",
+    "_Unsigned",
+    "add_offset",
+    "calendar",
+    "missing_value",
+    "scale_factor",
+    "units",
+}
+
+
 def _extract_attrs(
     h5obj: H5Dataset | H5Group,
     links_and_references: bool = False,
     *,
+    squeeze_attributes: bool,
     encode_bytes_attributes: bool = False,
 ):
     """
@@ -910,6 +1142,10 @@ def _extract_attrs(
         Write an attribute that holds an object reference, or an array of them,
         as ref convention objects whose node is the target's path relative to
         h5obj; a null reference is None.
+    squeeze_attributes
+        Write an attribute that is an array of one element as a scalar, as
+        netCDF-4 means by one. Otherwise it is a list of one, unless it is one
+        of `_SINGLE_VALUED_CF_ATTRS`.
     encode_bytes_attributes
         Write an attribute that holds bytes that aren't valid UTF-8, or opaque
         data, following the Bytes Attributes convention. Otherwise such an
@@ -930,9 +1166,11 @@ def _extract_attrs(
     attrs = {}
     path = _reference_path(h5obj) if links_and_references else None
 
-    for n, v in h5obj.attrs.items():
+    for n in h5obj.attrs:
         if n in _HIDDEN_ATTRS:
             continue
+        _check_h5py_type(h5obj.attrs.get_id(n).dtype, name=f"attribute {n!r}")
+        v = h5obj.attrs[n]
         if path is not None:
             if isinstance(v, h5py.Reference) and not isinstance(
                 v, h5py.RegionReference
@@ -954,31 +1192,33 @@ def _extract_attrs(
         if n == "_FillValue":
             v = v
         where = f"Attribute {n!r} of {h5obj.name!r}"
+        if (
+            isinstance(v, (np.void, np.ndarray))
+            and _is_opaque(v.dtype)
+            and not encode_bytes_attributes
+        ):
+            raise ValueError(f"{where} holds opaque data. {_BYTES_ATTRIBUTES_HINT}")
         # Fix some attribute values to avoid JSON encoding exceptions...
         if isinstance(v, bytes):
             v = _text_or_bytes(v, encode_bytes_attributes, where) or " "
-        elif isinstance(v, (np.void, np.ndarray)) and _is_opaque(v.dtype):
-            if not encode_bytes_attributes:
-                raise ValueError(f"{where} holds opaque data. {_BYTES_ATTRIBUTES_HINT}")
-            v = (
-                v.tobytes()
-                if isinstance(v, np.void)
-                else _object_list(v, lambda x: bytes(x.tobytes()))
-            )
+        elif isinstance(v, np.void) and _is_opaque(v.dtype):
+            v = v.tobytes()
         elif isinstance(v, (np.ndarray, np.number, np.bool_)):
+            # netCDF-4 doesn't write arrays of fixed-length strings, so one is
+            # a list even in a netCDF-4 file
+            squeeze = squeeze_attributes and v.dtype.kind != "S"
             if v.dtype.kind == "S":
                 try:
-                    v = np.strings.decode(np.asarray(v), "utf-8").tolist()
+                    v = np.strings.decode(np.asarray(v), "utf-8")
                 except UnicodeDecodeError:
-                    v = _object_list(
+                    v = _map_elements(
                         v, lambda x: _text_or_bytes(x, encode_bytes_attributes, where)
                     )
-            elif v.size == 1:
+            elif _is_opaque(v.dtype):
+                v = _map_elements(np.asarray(v), lambda x: x.tobytes())
+            if v.size == 1 and (squeeze or n in _SINGLE_VALUED_CF_ATTRS):
                 v = v.flatten()[0]
-                if isinstance(v, (np.ndarray, np.number, np.bool_)):
-                    v = v.tolist()
-            else:
-                v = v.tolist()
+            v = _to_builtin(v)
         elif isinstance(v, h5py._hl.base.Empty):
             v = ""
         if v == "DIMENSION_SCALE":
@@ -1010,12 +1250,12 @@ def _is_opaque(dtype: np.dtype) -> bool:
     return dtype.kind == "V" and dtype.fields is None and dtype.subdtype is None
 
 
-def _object_list(array: np.ndarray, convert: Callable) -> list:
-    """An array as nested lists, with convert applied to each element."""
+def _map_elements(array: np.ndarray, convert: Callable) -> np.ndarray:
+    """An object array of the same shape, with convert applied to each element."""
     out = np.empty(array.shape, dtype=object)
     for index, element in np.ndenumerate(array):
         out[index] = convert(element)
-    return out.tolist()
+    return out
 
 
 def _has_bytes(value: Any) -> bool:
@@ -1039,6 +1279,60 @@ def _encode_bytes(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _encode_bytes(item) for key, item in value.items()}
     return value
+
+
+def _to_builtin(value):
+    """
+    Convert numpy arrays and scalars to lists and Python scalars.
+
+    An attribute of variable-length arrays is an array of arrays, so the
+    elements are converted too.
+    """
+    if isinstance(value, (np.ndarray, np.generic)):
+        value = value.tolist()
+    if isinstance(value, list):
+        return [_to_builtin(element) for element in value]
+    return value
+
+
+def _is_netcdf4(group: H5Group) -> bool:
+    """
+    Whether a group of an open HDF5 file was written as netCDF-4.
+
+    netCDF-C writes _NCProperties to the root group, since version 4.4.1.
+    Earlier versions left no such mark, but stored every dimension as an HDF5
+    dimension scale, so a file with one of those counts as netCDF-4 too. The
+    dimensions of a netCDF-4 variable are in its own group or a parent, so only
+    those groups, and the subgroups that will be parsed, are searched.
+    """
+    import h5py
+
+    if "_NCProperties" in group.file.attrs:
+        return True
+
+    def is_scale(obj) -> bool:
+        return isinstance(obj, h5py.Dataset) and _is_dimension_scale(obj)
+
+    def hard_linked(parent: H5Group) -> Iterator[H5Dataset | H5Group]:
+        for key in parent:
+            if isinstance(parent.get(key, getlink=True), h5py.HardLink):
+                yield parent[key]
+
+    # visititems would open each object by its full path, which is slow for groups
+    # that are deep inside others
+    to_search, seen = [group], {_object_address(group)}
+    while to_search:
+        for obj in hard_linked(to_search.pop()):
+            if is_scale(obj):
+                return True
+            if isinstance(obj, h5py.Group) and _object_address(obj) not in seen:
+                seen.add(_object_address(obj))
+                to_search.append(obj)
+    while group.name != "/":
+        group = group.parent
+        if any(is_scale(obj) for obj in hard_linked(group)):
+            return True
+    return False
 
 
 def _find_non_coord_dimension_vars(group: H5Group) -> list[str]:

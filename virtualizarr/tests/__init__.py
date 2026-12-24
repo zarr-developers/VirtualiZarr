@@ -30,7 +30,6 @@ def _importorskip(
 
 has_astropy, requires_astropy = _importorskip("astropy")
 has_icechunk, requires_icechunk = _importorskip("icechunk")
-has_kerchunk, requires_kerchunk = _importorskip("kerchunk")
 has_fastparquet, requires_fastparquet = _importorskip("fastparquet")
 has_s3fs, requires_s3fs = _importorskip("s3fs")
 has_lithops, requires_lithops = _importorskip("lithops")
@@ -42,5 +41,6 @@ has_dask, requires_dask = _importorskip("dask")
 has_obstore, requires_obstore = _importorskip("obstore")
 has_tiff, requires_tiff = _importorskip("virtual_tiff")
 has_arro3, requires_arro3 = _importorskip("arro3.core")
+has_arro3_io, requires_arro3_io = _importorskip("arro3.io")
 # The GribberishParser is new in gribberish 1.0.0.
 has_grib, requires_grib = _importorskip("gribberish", minversion="1.0.0")
