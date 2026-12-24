@@ -103,8 +103,8 @@ class ChunkIndexReadAhead:
         # userblock puts after the start of the file
         self._base: int | None = None
         self._nodes: dict[int, bytes] = {}  # read ahead, by position in the file
+        self._fetched_bytes = 0  # the size of all those nodes together
         self._done: set[int] = set()  # nodes whose children are read ahead
-        self._fetched_bytes = 0
 
     def read(self, size: int = -1, /) -> bytes:
         position = self._reader.tell()
