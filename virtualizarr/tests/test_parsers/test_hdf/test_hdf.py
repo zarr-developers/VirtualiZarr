@@ -33,6 +33,19 @@ class TestDatasetChunkManifest:
         manifest_store = manifest_store_from_hdf_url(empty_dataset_hdf5_url)
         assert manifest_store._group.arrays["data"].shape == (0,)
 
+    @pytest.mark.parametrize("userblock_size", [0, 512])
+    def test_contiguous_without_storage(self, tmp_path, userblock_size):
+        filepath = str(tmp_path / "no_storage.h5")
+        with h5py.File(filepath, "w", userblock_size=userblock_size) as f:
+            f["empty"] = np.zeros((0, 3), dtype="int16")
+            f.create_dataset("never_written", (5,), dtype="int16", fillvalue=7)
+            f["written"] = np.arange(3)
+        store = manifest_store_from_hdf_url(f"file://{filepath}")
+        group = zarr.open_group(store, mode="r", zarr_format=3)
+        assert group["empty"].shape == (0, 3)
+        np.testing.assert_array_equal(group["never_written"][...], [7] * 5)
+        np.testing.assert_array_equal(group["written"][...], [0, 1, 2])
+
     def test_no_chunking(self, no_chunks_hdf5_url):
         manifest_store = manifest_store_from_hdf_url(no_chunks_hdf5_url)
         assert manifest_store._group.arrays["data"].manifest.shape_chunk_grid == (1, 1)
