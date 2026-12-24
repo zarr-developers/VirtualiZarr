@@ -312,7 +312,7 @@ def _construct_manifest_group(
     group: str | None = None,
     drop_variables: Iterable[str] | None = None,
     links_and_references: bool = False,
-    squeeze_attributes: bool | None = None,
+    _squeeze_attributes: bool | None = None,
     _seen: dict | None = None,
 ) -> ManifestGroup:
     """
@@ -323,16 +323,18 @@ def _construct_manifest_group(
     following the draft Links and Object References convention, instead of being
     copied.
 
-    An attribute that is an array of one element is written as a scalar if
-    ``squeeze_attributes`` is True, or if it is None and the file is a netCDF-4
-    file.
+    An attribute that is an array of one element is written as a scalar if the
+    file is a netCDF-4 file. That is decided once, for the outermost group, and
+    passed to its subgroups as ``_squeeze_attributes``.
     """
     import h5py
 
     with h5py.File(reader, mode="r") as f:
         if not isinstance(g := f.get(group or "/"), h5py.Group):
             raise ValueError(f"Group {group!r} is not an HDF Group")
-        squeeze = _is_netcdf4(f) if squeeze_attributes is None else squeeze_attributes
+        squeeze = _squeeze_attributes
+        if squeeze is None:
+            squeeze = _is_netcdf4(g)
 
         # Several of our test fixtures which use xr.tutorial data have
         # non coord dimensions serialized using big endian dtypes which are not
@@ -374,7 +376,7 @@ def _construct_manifest_group(
                     reader,
                     group=str(Path(group) / key) if group is not None else key,
                     links_and_references=links_and_references,
-                    squeeze_attributes=squeeze,
+                    _squeeze_attributes=squeeze,
                     _seen=seen,
                 )
         attributes = _extract_attrs(g, links_and_references, squeeze_attributes=squeeze)
@@ -484,15 +486,6 @@ class HDFParser:
         See [HDF5 links and object references](../../how_to/hdf5_links_references.md).
         Off by default, while the convention is settled; a dataset of object
         references then raises ``NotImplementedError``, and links are copied.
-    squeeze_attributes
-        Whether an attribute that is an array of one element becomes a scalar.
-        netCDF-4 writes an attribute with one value that way, while in other
-        HDF5 files a scalar attribute and an array of one element are
-        different, such as a list of one name. By default (``None``) such
-        arrays become scalars in netCDF-4 files and stay lists in other files.
-        ``True`` makes them scalars in every file, and ``False`` keeps them as
-        lists in every file. A scalar attribute, and the CF ``_FillValue``
-        attribute, are scalars either way.
     """
 
     def __init__(
@@ -501,13 +494,11 @@ class HDFParser:
         drop_variables: Iterable[str] | None = None,
         reader_factory: ReaderFactory = BlockStoreReader,
         links_and_references: bool = False,
-        squeeze_attributes: bool | None = None,
     ):
         self.group = group
         self.drop_variables = drop_variables
         self.reader_factory = reader_factory
         self.links_and_references = links_and_references
-        self.squeeze_attributes = squeeze_attributes
 
     def __call__(
         self,
@@ -538,7 +529,6 @@ class HDFParser:
             group=self.group,
             drop_variables=self.drop_variables,
             links_and_references=self.links_and_references,
-            squeeze_attributes=self.squeeze_attributes,
         )
         # Convert to a manifest store
         return ManifestStore(registry=registry, group=manifest_group)
@@ -1025,6 +1015,19 @@ def _ref_object(reference, path: Callable) -> dict | None:
     return {"ref": {"node": path(reference)}} if reference else None
 
 
+# CF attributes that only ever have one value, and that xarray doesn't decode
+# correctly, or at all, if they are lists
+_SINGLE_VALUED_CF_ATTRS = {
+    "_FillValue",
+    "_Unsigned",
+    "add_offset",
+    "calendar",
+    "missing_value",
+    "scale_factor",
+    "units",
+}
+
+
 def _extract_attrs(
     h5obj: H5Dataset | H5Group,
     links_and_references: bool = False,
@@ -1044,8 +1047,8 @@ def _extract_attrs(
         h5obj; a null reference is None.
     squeeze_attributes
         Write an attribute that is an array of one element as a scalar, as
-        netCDF-4 means by one. Otherwise it is a list of one, and only a
-        scalar attribute is a scalar.
+        netCDF-4 means by one. Otherwise it is a list of one, unless it is one
+        of `_SINGLE_VALUED_CF_ATTRS`.
     """
     import h5py
 
@@ -1091,17 +1094,14 @@ def _extract_attrs(
         if isinstance(v, bytes):
             v = v.decode("utf-8") or " "
         elif isinstance(v, (np.ndarray, np.number, np.bool_)):
+            # netCDF-4 doesn't write arrays of fixed-length strings, so one is
+            # a list even in a netCDF-4 file
+            squeeze = squeeze_attributes and v.dtype.kind != "S"
             if v.dtype.kind == "S":
-                v = np.strings.decode(np.asarray(v), "utf-8").tolist()
-            # _FillValue is the array's fill value, so always a scalar
-            elif v.size == 1 and (
-                v.ndim == 0 or squeeze_attributes or n == "_FillValue"
-            ):
+                v = np.strings.decode(np.asarray(v), "utf-8")
+            if v.size == 1 and (squeeze or n in _SINGLE_VALUED_CF_ATTRS):
                 v = v.flatten()[0]
-                if isinstance(v, (np.ndarray, np.number, np.bool_)):
-                    v = v.tolist()
-            else:
-                v = v.tolist()
+            v = _to_builtin(v)
         elif isinstance(v, h5py._hl.base.Empty):
             v = ""
         if v == "DIMENSION_SCALE":
@@ -1110,17 +1110,48 @@ def _extract_attrs(
     return attrs
 
 
-def _is_netcdf4(f) -> bool:
+def _to_builtin(value):
     """
-    Whether an open HDF5 file is a netCDF-4 file.
+    Convert numpy arrays and scalars to lists and Python scalars.
+
+    An attribute of variable-length arrays is an array of arrays, so the
+    elements are converted too.
+    """
+    if isinstance(value, (np.ndarray, np.generic)):
+        value = value.tolist()
+    if isinstance(value, list):
+        return [_to_builtin(element) for element in value]
+    return value
+
+
+def _is_netcdf4(group: H5Group) -> bool:
+    """
+    Whether a group of an open HDF5 file was written as netCDF-4.
 
     netCDF-C writes _NCProperties to the root group, since version 4.4.1.
-    Files written by earlier versions are recognized by a dimension in the
-    root group, which netCDF-C marks with _Netcdf4Dimid.
+    Earlier versions left no such mark, but stored every dimension as an HDF5
+    dimension scale, so a file with one of those counts as netCDF-4 too. The
+    dimensions of a netCDF-4 variable are in its own group or a parent, so only
+    those groups, and the subgroups that will be parsed, are searched.
     """
-    if "_NCProperties" in f.attrs:
+    import h5py
+
+    if "_NCProperties" in group.file.attrs:
         return True
-    return any(obj is not None and "_Netcdf4Dimid" in obj.attrs for obj in f.values())
+
+    def is_scale(obj) -> bool:
+        return isinstance(obj, h5py.Dataset) and obj.is_scale
+
+    # visititems stops at the first result that isn't None
+    if group.visititems(lambda _, obj: is_scale(obj) or None):
+        return True
+    while group.name != "/":
+        group = group.parent
+        for key in group:
+            is_hard_link = isinstance(group.get(key, getlink=True), h5py.HardLink)
+            if is_hard_link and is_scale(group[key]):
+                return True
+    return False
 
 
 def _find_non_coord_dimension_vars(group: H5Group) -> list[str]:
