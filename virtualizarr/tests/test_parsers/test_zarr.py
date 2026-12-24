@@ -1,4 +1,6 @@
 import asyncio
+import copy
+from types import SimpleNamespace
 from typing import cast
 
 import numpy as np
@@ -11,17 +13,18 @@ from obstore.store import LocalStore
 from obstore.store import MemoryStore as ObsMemoryStore
 from packaging import version
 from zarr.api.asynchronous import open_array
-from zarr.storage import ObjectStore
+from zarr.metadata.migrate_v3 import migrate_to_v3, remove_metadata
+from zarr.storage import ObjectStore, StorePath
 
 from virtualizarr import open_virtual_dataset
 from virtualizarr.manifests import ManifestArray
-from virtualizarr.manifests.utils import ChunkKeySeparator
 from virtualizarr.parsers import ZarrParser
 from virtualizarr.parsers.zarr.common import (
     ZarrFormat,
     _run_async,
     join_url,
     metadata_as_v3,
+    parse_array_layout,
 )
 from virtualizarr.parsers.zarr.zarr import build_chunk_manifest
 from virtualizarr.tests import requires_arro3, requires_minio
@@ -39,17 +42,12 @@ requires_v2_migration = pytest.mark.skipif(
 async def _build_manifest(zarr_store: ObjectStore, store_base_uri: str):
     """Helper to open an array from a zarr store and build its chunk manifest."""
     zarr_array = await open_array(store=zarr_store, mode="r")
-    fmt = ZarrFormat(zarr_array.metadata.zarr_format)
-    sep: ChunkKeySeparator = (
-        zarr_array.metadata.chunk_key_encoding.separator
-        if fmt == ZarrFormat.V3
-        else "."
-    )
+    metadata, fmt, sep, _ = parse_array_layout(zarr_array)
     return await build_chunk_manifest(
         obs_store=cast(ObjectStore, zarr_array.store).store,
         array_path=zarr_array.path,
         store_base_uri=store_base_uri,
-        metadata=metadata_as_v3(zarr_array.metadata),
+        metadata=metadata,
         on_disk_zarr_format=fmt,
         on_disk_separator=sep,
     )
@@ -222,6 +220,18 @@ def test_unsupported_zarr_format():
     """Test that unsupported zarr format raises ValueError."""
     with pytest.raises(ValueError):
         ZarrFormat(99)
+
+
+def test_unsupported_chunk_key_encoding(tmp_path):
+    """A custom registered chunk key encoding raises rather than giving an empty manifest."""
+    arr = zarr.create_array(
+        str(tmp_path / "a.zarr"), shape=(4,), chunks=(2,), dtype="int8"
+    )
+    metadata = copy.copy(arr.metadata)
+    custom = SimpleNamespace(name="custom", separator="/")
+    object.__setattr__(metadata, "chunk_key_encoding", custom)
+    with pytest.raises(NotImplementedError, match="'custom'"):
+        parse_array_layout(SimpleNamespace(metadata=metadata, path="a"))  # type: ignore[arg-type]
 
 
 @zarr_versions()
@@ -857,3 +867,59 @@ def test_v3_dot_chunk_key_separator(tmp_path, local_registry, group_path):
         loadable_variables=["data"],
     ) as vds:
         np.testing.assert_array_equal(vds["data"].values, expected)
+
+
+@requires_v2_migration
+@pytest.mark.parametrize("separator", [".", "/"])
+@pytest.mark.parametrize("keep_v2_files", [False, True])
+@pytest.mark.parametrize("group_path", ["", "nested"], ids=["root", "in-group"])
+@pytest.mark.filterwarnings("ignore:Both zarr.json")
+def test_v3_array_with_v2_chunk_key_encoding(
+    tmp_path, local_registry, separator, keep_v2_files, group_path
+):
+    """Zarr V3 arrays may use the "v2" chunk key encoding, giving un-prefixed chunk keys
+    like "data/0.0" (and "s/0" for a scalar), as written by zarr's ``migrate_to_v3``.
+    A migration may keep the V2 files, whose names (".zarray") then sit among the chunk
+    keys and look like two-dimensional ones. Regression test for #1175."""
+    store_path = tmp_path / "migrated.zarr"
+    root = zarr.create_group(str(store_path), zarr_format=2)
+    group = root.create_group(group_path) if group_path else root
+    arr = group.create_array(
+        "data",
+        shape=(4, 6),
+        chunks=(2, 3),
+        dtype="float64",
+        chunk_key_encoding={"name": "v2", "separator": separator},
+        attributes={"_ARRAY_DIMENSIONS": ["x", "y"]},
+    )
+    expected = np.arange(24, dtype="float64").reshape(4, 6)
+    arr[:] = expected
+    scalar = group.create_array("s", shape=(), dtype="int8")
+    scalar[()] = 42
+    v3_store = zarr.storage.LocalStore(str(store_path))
+    migrate_to_v3(root, StorePath(v3_store))
+    if keep_v2_files:
+        # Consolidated, as in-place migrations write it: listing the group instead trips
+        # over ".zgroup" on local disk, where obstore reports "not a directory"
+        zarr.consolidate_metadata(str(store_path), path=group_path, zarr_format=3)
+    else:
+        asyncio.run(remove_metadata(v3_store, zarr_format=2))
+    # zarr resolves the array as V3 even with V2 files present, so the V3 branch is tested
+    assert (
+        zarr.open_group(str(store_path), path=group_path)["data"].metadata.zarr_format
+        == 3
+    )
+
+    manifeststore = ZarrParser(group=group_path or None)(
+        url=f"file://{store_path}", registry=local_registry
+    )
+    manifest = manifeststore._group.arrays["data"].manifest.dict()
+    assert set(manifest.keys()) == {"0.0", "0.1", "1.0", "1.1"}
+    prefix = f"{group_path}/" if group_path else ""
+    assert manifest["0.1"]["path"].endswith(f"/{prefix}data/0{separator}1")
+    scalar_path = manifeststore._group.arrays["s"].manifest.dict()[""]["path"]
+    assert scalar_path.endswith(f"/{prefix}s/0")
+
+    actual = zarr.open_group(manifeststore, mode="r", zarr_format=3)
+    np.testing.assert_array_equal(actual["data"][:], expected)
+    assert actual["s"][()] == 42

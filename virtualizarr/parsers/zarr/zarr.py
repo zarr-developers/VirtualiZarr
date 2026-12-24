@@ -23,6 +23,7 @@ from virtualizarr.manifests.manifest import (
 from virtualizarr.manifests.utils import ChunkKeySeparator
 from virtualizarr.parsers.utils import construct_manifest_group_tree
 from virtualizarr.parsers.zarr.common import (
+    METADATA_KEY_NAMES,
     ObstoreStore,
     RegularChunkGridMetadata,
     ZarrFormat,
@@ -192,8 +193,8 @@ async def build_chunk_manifest(
     metadata
         V3 metadata for the array.
     on_disk_zarr_format
-        The actual on-disk zarr format version (may differ from ``metadata.zarr_format``
-        which is always 3 after conversion).
+        The Zarr format whose chunk key layout the array uses on disk (may differ from
+        ``metadata.zarr_format``, which is always 3 after conversion).
     on_disk_separator
         The chunk key separator used on disk (e.g. ``"."`` or ``"/"``).
 
@@ -247,7 +248,6 @@ async def build_chunk_manifest(
         store_base_uri,
         join_url(array_path, ""),
         join_url(array_path, on_disk_zarr_format.chunks_prefix(on_disk_separator)),
-        on_disk_zarr_format,
         on_disk_separator,
         len(metadata.shape),
     )
@@ -267,7 +267,6 @@ async def build_1d_chunk_mapping(
     store_base_uri: str,
     list_prefix: str,
     array_chunks_prefix: str,
-    zarr_format: ZarrFormat,
     chunk_key_separator: str,
     ndim: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -290,8 +289,6 @@ async def build_1d_chunk_mapping(
     array_chunks_prefix
         Store-relative prefix that every chunk key starts with, and which is stripped to
         get the chunk's coordinates (e.g. "air/c/", "air/c.", or "air/").
-    zarr_format
-        The zarr format version.
     chunk_key_separator
         The chunk key separator used on disk (e.g. ``"."`` or ``"/"``).
     ndim
@@ -314,7 +311,7 @@ async def build_1d_chunk_mapping(
 
         # filter out metadata and directory keys, leaving only valid chunk keys
         is_metadata = np.zeros(len(paths_np), dtype=bool)
-        for suffix in zarr_format.metadata_key_names:
+        for suffix in METADATA_KEY_NAMES:
             is_metadata |= np.strings.endswith(paths_np, suffix)
         is_directory = np.strings.endswith(paths_np, "/")
 
