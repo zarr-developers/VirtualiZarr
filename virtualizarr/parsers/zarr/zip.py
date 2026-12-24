@@ -29,6 +29,7 @@ from virtualizarr.parsers.zarr.common import (
     ObstoreStore,
     _run_async,
     chunk_entries_to_manifest,
+    chunks_prefix,
     join_url,
     parse_array_layout,
 )
@@ -414,14 +415,12 @@ async def _construct_manifest_array(
     index: Mapping[str, ZipEntry],
 ) -> ManifestArray:
     """Build a ManifestArray for one array, sourcing chunk locations from the zip index."""
-    metadata, on_disk_format, separator, chunk_grid_shape = parse_array_layout(
-        zarr_array
-    )
+    metadata, on_disk_encoding, chunk_grid_shape = parse_array_layout(zarr_array)
 
     array_path = zarr_array.path
 
     if metadata.shape == ():
-        scalar_key = join_url(array_path, on_disk_format.scalar_chunk_key_name)
+        scalar_key = join_url(array_path, on_disk_encoding.encode_chunk_key(()))
         entry = index.get(scalar_key)
         if entry is None:
             # The zarr spec allows the scalar chunk to be uninitialized
@@ -438,17 +437,17 @@ async def _construct_manifest_array(
             )
         return ManifestArray(metadata=metadata, chunkmanifest=chunk_manifest)
 
-    chunks_prefix = join_url(array_path, on_disk_format.chunks_prefix(separator))
+    key_prefix = join_url(array_path, chunks_prefix(on_disk_encoding))
 
     chunk_keys: list[str] = []
     offsets: list[int] = []
     lengths: list[int] = []
     for member, entry in index.items():
-        if not member.startswith(chunks_prefix):
+        if not member.startswith(key_prefix):
             continue
         if member.endswith(METADATA_KEY_NAMES):
             continue
-        chunk_keys.append(member[len(chunks_prefix) :])
+        chunk_keys.append(member[len(key_prefix) :])
         offsets.append(entry.data_offset)
         lengths.append(entry.compressed_length)
 
@@ -457,7 +456,7 @@ async def _construct_manifest_array(
         zip_uri,
         offsets,
         lengths,
-        separator=separator,
+        separator=on_disk_encoding.separator,
         chunk_grid_shape=chunk_grid_shape,
     )
     return ManifestArray(metadata=metadata, chunkmanifest=chunk_manifest)

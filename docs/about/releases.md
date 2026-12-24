@@ -127,6 +127,10 @@
 
 ### Internal changes
 
+- The Zarr parsers now describe how an array's chunk keys are laid out with zarr-python's own chunk key encoding
+  classes, replacing the internal `ZarrFormat` enum. Its name was misleading, because Zarr V3 arrays can use the
+  `"v2"` chunk key encoding.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Fixed a test that failed with zarr 3.5.0. It used a Delta filter for 64-bit integers on an array of 32-bit integers,
   which zarr now refuses to write.
   By [Tom Nicholas](https://github.com/TomNicholas).
