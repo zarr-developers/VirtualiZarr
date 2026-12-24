@@ -1,4 +1,5 @@
 import warnings
+import zlib
 
 import h5py  # type: ignore
 import numpy as np
@@ -61,6 +62,19 @@ class TestDatasetDims:
     def test_multiple_dimension_scales(self, multiple_dimension_scales_hdf5_url):
         with pytest.raises(ValueError, match="dimension scales attached"):
             manifest_store_from_hdf_url(multiple_dimension_scales_hdf5_url)
+
+    def test_unsaved_dimension_scale(self, unsaved_dimension_scale_hdf5_url):
+        # https://github.com/h5py/h5py/issues/2412
+        manifest_store = manifest_store_from_hdf_url(unsaved_dimension_scale_hdf5_url)
+        assert manifest_store._group.arrays["data"].metadata.dimension_names == (
+            "phony_dim_0",
+        )
+
+    def test_other_class(self, image_hdf5_url):
+        manifest_store = manifest_store_from_hdf_url(image_hdf5_url)
+        assert manifest_store._group.arrays["data"].metadata.dimension_names == (
+            "phony_dim_0",
+        )
 
     def test_no_dimension_scales(self, no_chunks_hdf5_url):
         manifest_store = manifest_store_from_hdf_url(no_chunks_hdf5_url)
@@ -480,6 +494,67 @@ class TestLinks:
         }
         np.testing.assert_array_equal(root["values"][...], np.arange(3.0))
 
+    def test_group_is_copied_for_each_link(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "copies.h5")
+        with h5py.File(filepath, "w") as f:
+            f["a/x"] = np.arange(3)
+            f["a/y"] = np.arange(3)
+            f["b"] = f["a"]
+            f["c"] = h5py.SoftLink("/a")
+        # Two arrays in each of the two extra groups
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 4)
+        group = _parse(f"file://{filepath}")._group
+        arrays = {name: sorted(member.arrays) for name, member in group.groups.items()}
+        assert arrays == {"a": ["x", "y"], "b": ["x", "y"], "c": ["x", "y"]}
+
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 3)
+        with pytest.raises(ValueError, match="more than 3 copies"):
+            _parse(f"file://{filepath}")
+
+    def test_too_many_copies(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "nested.h5")
+        with h5py.File(filepath, "w") as f:
+            group = f["/"]
+            for _ in range(6):  # each level doubles the number of paths to the next one
+                linked = group.create_group("first")
+                group["second"] = linked
+                group = linked
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 20)
+        with pytest.raises(ValueError, match="links_and_references=True"):
+            _parse(f"file://{filepath}")
+        root = _parse(f"file://{filepath}", links_and_references=True)._group
+        assert root.metadata.attributes["links_references"]["links"] == {
+            "second": {"ref": {"node": "first"}}
+        }
+
+    def test_shared_array_is_not_limited(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "shared.h5")
+        with h5py.File(filepath, "w") as f:
+            f["time"] = np.arange(3)
+            for n in range(30):
+                f.create_group(f"run{n}")["time"] = f["time"]
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 20)
+        groups = _parse(f"file://{filepath}")._group.groups
+        assert len(groups) == 30
+        assert all(list(group.arrays) == ["time"] for group in groups.values())
+
+    @pytest.mark.parametrize("link", ["hard", "soft"])
+    @pytest.mark.parametrize(
+        "target, node", [("/", "../.."), ("/a", ".."), ("/a/b", ".")]
+    )
+    def test_circular_link(self, tmp_path, link, target, node):
+        filepath = str(tmp_path / "circular.h5")
+        with h5py.File(filepath, "w") as f:
+            f.create_group("a/b")
+            f["a/b/loop"] = f[target] if link == "hard" else h5py.SoftLink(target)
+        with pytest.raises(ValueError, match="links_and_references=True"):
+            _parse(f"file://{filepath}")
+        root = _parse(f"file://{filepath}", links_and_references=True)._group
+        group = root.groups["a"].groups["b"]
+        assert group.metadata.attributes["links_references"]["links"] == {
+            "loop": {"ref": {"node": node}}
+        }
+
 
 @pytest.fixture
 def reference_attributes_hdf5_url(tmp_path) -> str:
@@ -615,12 +690,108 @@ class TestCompoundObjectFields:
             "links_references" not in store._group.arrays["names"].metadata.attributes
         )
 
+    def test_virtual_dataset(self, tmp_path):
+        filepath = str(tmp_path / "virtual.h5")
+        with h5py.File(filepath, "w") as f:
+            dtype = np.dtype([("id", "<i8"), ("name", h5py.string_dtype())])
+            f.create_dataset("source", data=np.array([(1, "a")], dtype=dtype))
+            layout = h5py.VirtualLayout((1,), dtype)
+            layout[:] = h5py.VirtualSource(f["source"])
+            f.create_virtual_dataset("virtual", layout)
+        with pytest.raises(NotImplementedError, match="virtual dataset"):
+            _parse(f"file://{filepath}")
+
     def test_numeric_compound_is_still_referenced(self, compound_hdf5_url):
         store = _parse(compound_hdf5_url, links_and_references=True)
         marr = store._group.arrays["numeric"]
         assert not marr.manifest._inlined
         numeric = zarr.open_group(store, mode="r", zarr_format=3)["numeric"]
         assert numeric[...].tolist() == [(1, 2.0), (3, 4.0)]
+
+
+def _values_read_while_parsing(f, kind: str) -> np.ndarray:
+    """Five values of a type that HDFParser reads instead of referencing its chunks."""
+    names = ["a", "bb", "ccc", "", "e"]
+    if kind == "strings":
+        return np.array(names, dtype=h5py.string_dtype())
+    if kind == "references":
+        return np.array([f.ref] * 5, dtype=h5py.ref_dtype)
+    dtype = np.dtype([("name", h5py.string_dtype()), ("id", "<i2")])
+    return np.array(list(zip(names, range(5))), dtype=dtype)
+
+
+def _assert_values(url, kind, expected):
+    store = _parse(url, links_and_references=True)
+    actual = zarr.open_group(store, mode="r", zarr_format=3)["data"][...]
+    if kind == "references":
+        expected = np.full(expected.shape, "..")  # the root group, seen from /data
+    assert actual.tolist() == expected.tolist()
+
+
+@requires_hdf5plugin
+@requires_imagecodecs
+@pytest.mark.parametrize("kind", ["strings", "references", "compound"])
+class TestChunkSizes:
+    @pytest.mark.parametrize(
+        "file_options, options",
+        [
+            pytest.param({}, {}, id="uncompressed"),
+            pytest.param({}, {"compression": "gzip", "shuffle": True}, id="shuffle"),
+            pytest.param({}, {"compression": "lzf"}, id="lzf"),
+            pytest.param({"userblock_size": 512}, {}, id="user-block"),
+            pytest.param(
+                {"libver": "latest"},
+                {"compression": "gzip", "maxshape": (3, None)},
+                id="unlimited-second-dimension",
+            ),
+        ],
+    )
+    def test_valid_chunks(self, tmp_path, kind, file_options, options):
+        filepath = str(tmp_path / "valid.h5")
+        with h5py.File(filepath, "w", **file_options) as f:
+            row = _values_read_while_parsing(f, kind)
+            values = np.array([row] * 3, dtype=row.dtype)
+            f.create_dataset(
+                "data", data=values, dtype=values.dtype, chunks=(2, 2), **options
+            )
+        _assert_values(f"file://{filepath}", kind, values)
+
+    def test_repeated_and_skipped_filters(self, tmp_path, kind):
+        filepath = str(tmp_path / "filters.h5")
+        with h5py.File(filepath, "w") as f:
+            values = _values_read_while_parsing(f, kind)
+            plist = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+            plist.set_chunk((4,))
+            plist.set_deflate(1)
+            plist.set_deflate(1)
+            h5py.h5d.create(
+                f.id,
+                b"data",
+                h5py.h5t.py_create(values.dtype, logical=True),
+                h5py.h5s.create_simple((5,)),
+                plist,
+            )
+            f["data"][...] = values
+            chunk = zlib.decompress(f["data"].id.read_direct_chunk((0,))[1])
+            # The bits of the mask are the filters that this chunk doesn't use
+            f["data"].id.write_direct_chunk((0,), chunk, filter_mask=0b10)
+        _assert_values(f"file://{filepath}", kind, values)
+
+    @pytest.mark.parametrize(
+        "stored",
+        [zlib.compress(bytes(8)), zlib.compress(bytes(8000)), b"not compressed"],
+        ids=["too-small", "too-large", "not-compressed"],
+    )
+    def test_invalid_chunk(self, tmp_path, kind, stored):
+        filepath = str(tmp_path / "invalid.h5")
+        with h5py.File(filepath, "w") as f:
+            values = _values_read_while_parsing(f, kind)
+            f.create_dataset(
+                "data", data=values, dtype=values.dtype, chunks=(4,), compression="gzip"
+            )
+            f["data"].id.write_direct_chunk((0,), stored)
+        with pytest.raises(ValueError, match="of dataset '/data'"):
+            _parse(f"file://{filepath}", links_and_references=True)
 
 
 @requires_hdf5plugin
@@ -783,3 +954,96 @@ def test_fillvalue_runtime_error():
 
     result = _get_fill_value(dataset)
     assert result == np.ma.default_fill_value(dtype)
+
+
+@pytest.fixture
+def one_element_attributes_hdf5_url(tmp_path) -> str:
+    filepath = str(tmp_path / "one_element.h5")
+    with h5py.File(filepath, "w") as f:
+        f.attrs["scalar"] = 0
+        f.attrs["one_int"] = np.array([0])
+        f.attrs["one_str"] = np.array(["a"], dtype=h5py.string_dtype())
+        f.attrs["one_bytes"] = np.array([b"a"])
+        f.attrs["two_strs"] = np.array(["a", "b"], dtype=h5py.string_dtype())
+        f["data"] = np.arange(3.0)
+        f["data"].attrs["colnames"] = np.array(["x"], dtype=h5py.string_dtype())
+        f["data"].attrs["_FillValue"] = np.array([np.nan])
+    return f"file://{filepath}"
+
+
+@pytest.fixture
+def netcdf4_attributes_url(tmp_path) -> str:
+    pytest.importorskip("netCDF4")
+    filepath = str(tmp_path / "attributes.nc")
+    ds = xr.Dataset(
+        {"t": ("x", np.arange(3.0), {"scale": 2.0, "units": "m", "valid": [1, 2]})},
+        attrs={"version": 1},
+    )
+    ds.to_netcdf(filepath, engine="netcdf4")
+    return f"file://{filepath}"
+
+
+@requires_hdf5plugin
+@requires_imagecodecs
+class TestOneElementAttributes:
+    def test_kept_as_lists_outside_netcdf(self, one_element_attributes_hdf5_url):
+        group = _parse(one_element_attributes_hdf5_url)._group
+        attrs = group.metadata.attributes
+        assert attrs["scalar"] == 0
+        assert attrs["one_int"] == [0]
+        assert attrs["one_str"] == ["a"]
+        assert attrs["one_bytes"] == ["a"]
+        assert attrs["two_strs"] == ["a", "b"]
+        data = group.arrays["data"].metadata
+        assert data.attributes["colnames"] == ["x"]
+        # _FillValue only ever has one value
+        assert not isinstance(data.attributes["_FillValue"], list)
+
+    def test_squeezed_in_netcdf4(self, netcdf4_attributes_url):
+        group = _parse(netcdf4_attributes_url)._group
+        assert group.metadata.attributes["version"] == 1
+        attrs = group.arrays["t"].metadata.attributes
+        assert attrs["scale"] == 2.0
+        assert attrs["units"] == "m"
+        assert attrs["valid"] == [1, 2]
+
+    @pytest.mark.parametrize("group", [None, "sub", "sub/deeper"])
+    def test_netcdf4_without_ncproperties(self, tmp_path, group):
+        # netCDF-C before 4.4.1 didn't write _NCProperties, only dimension scales
+        filepath = str(tmp_path / "old.nc")
+        with h5py.File(filepath, "w") as f:
+            sub = f.create_group("sub")
+            sub["x"] = np.arange(3.0)
+            sub["x"].make_scale("x")
+            for g in (f, sub, sub.create_group("deeper")):
+                g.attrs["version"] = np.array([2])
+        parsed = _parse(f"file://{filepath}", group=group)._group
+        assert parsed.metadata.attributes["version"] == 2
+
+    @pytest.mark.parametrize("dtype", [h5py.string_dtype(), "S"])
+    def test_cf_attributes_decoded_outside_netcdf(self, tmp_path, dtype):
+        filepath = str(tmp_path / "cf.h5")
+        with h5py.File(filepath, "w") as f:
+            f["time"] = np.arange(3)
+            units = np.array(["days since 2000-01-01"], dtype=dtype)
+            f["time"].attrs["units"] = units
+            f["time"].attrs["calendar"] = np.array(["standard"], dtype=dtype)
+            f["packed"] = np.array([-2, 0, 1], dtype="int16")
+            f["packed"].attrs["_Unsigned"] = np.array(["true"], dtype=dtype)
+            f["packed"].attrs["scale_factor"] = np.array([2.0])
+            f["packed"].attrs["add_offset"] = np.array([1.0])
+        store = _parse(f"file://{filepath}")
+        with xr.open_zarr(store, consolidated=False, zarr_format=3) as ds:
+            assert ds["time"].values[1] == np.datetime64("2000-01-02")
+            # -2 is 65534 as an unsigned 16-bit integer
+            np.testing.assert_array_equal(ds["packed"], [65534 * 2 + 1, 1, 3])
+
+    def test_variable_length_numbers(self, tmp_path):
+        filepath = str(tmp_path / "vlen.h5")
+        with h5py.File(filepath, "w") as f:
+            for name, rows in {"one": [[1, 2]], "two": [[1, 2], [3]]}.items():
+                value = np.empty(len(rows), dtype=object)
+                value[:] = [np.array(row) for row in rows]
+                f.attrs.create(name, value, dtype=h5py.vlen_dtype(np.int64))
+        attrs = _parse(f"file://{filepath}")._group.metadata.attributes
+        assert attrs == {"one": [[1, 2]], "two": [[1, 2], [3]]}

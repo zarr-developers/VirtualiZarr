@@ -706,6 +706,27 @@ class TestConcatInlined:
 
 
 class TestStack:
+    @pytest.mark.parametrize("axis", [-3, -2, -1])
+    def test_negative_axis(self, manifest_array, axis):
+        marr = manifest_array(shape=(4, 9), chunks=(2, 3))
+        result = np.stack([marr, marr], axis=axis)
+        expected = np.stack([marr, marr], axis=axis + 3)
+
+        assert result.shape == expected.shape
+        assert result.metadata.chunks == expected.metadata.chunks
+        assert result.manifest.dict() == expected.manifest.dict()
+
+    def test_expand_dims_negative_axis(self, manifest_array):
+        marr = manifest_array(shape=(4,), chunks=(2,))
+        expanded = np.expand_dims(marr, axis=-1)
+        assert expanded.shape == (4, 1)
+        assert expanded.metadata.chunks == (2, 1)
+
+    def test_negative_axis_out_of_bounds(self, manifest_array):
+        marr = manifest_array(shape=(4,), chunks=(2,))
+        with pytest.raises(ValueError, match="out of bounds"):
+            np.stack([marr, marr], axis=-3)
+
     def test_stack(self, array_v3_metadata):
         # both manifest arrays in this example have the same metadata
         chunks = (5, 10)

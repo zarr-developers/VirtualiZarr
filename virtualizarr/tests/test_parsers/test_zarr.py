@@ -13,6 +13,7 @@ from obstore.store import LocalStore
 from obstore.store import MemoryStore as ObsMemoryStore
 from packaging import version
 from zarr.api.asynchronous import open_array
+from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding, V2ChunkKeyEncoding
 from zarr.metadata.migrate_v3 import migrate_to_v3, remove_metadata
 from zarr.storage import ObjectStore, StorePath
 
@@ -20,8 +21,8 @@ from virtualizarr import open_virtual_dataset
 from virtualizarr.manifests import ManifestArray
 from virtualizarr.parsers import ZarrParser
 from virtualizarr.parsers.zarr.common import (
-    ZarrFormat,
     _run_async,
+    chunks_prefix,
     join_url,
     metadata_as_v3,
     parse_array_layout,
@@ -42,14 +43,13 @@ requires_v2_migration = pytest.mark.skipif(
 async def _build_manifest(zarr_store: ObjectStore, store_base_uri: str):
     """Helper to open an array from a zarr store and build its chunk manifest."""
     zarr_array = await open_array(store=zarr_store, mode="r")
-    metadata, fmt, sep, _ = parse_array_layout(zarr_array)
+    metadata, encoding, _ = parse_array_layout(zarr_array)
     return await build_chunk_manifest(
         obs_store=cast(ObjectStore, zarr_array.store).store,
         array_path=zarr_array.path,
         store_base_uri=store_base_uri,
         metadata=metadata,
-        on_disk_zarr_format=fmt,
-        on_disk_separator=sep,
+        on_disk_encoding=encoding,
     )
 
 
@@ -216,10 +216,13 @@ def test_join_url_preserves_scheme_root(base, key, expected):
     assert join_url(base, key) == expected
 
 
-def test_unsupported_zarr_format():
-    """Test that unsupported zarr format raises ValueError."""
-    with pytest.raises(ValueError):
-        ZarrFormat(99)
+@pytest.mark.parametrize("separator", [".", "/"])
+@pytest.mark.parametrize("encoding_cls", [DefaultChunkKeyEncoding, V2ChunkKeyEncoding])
+def test_chunks_prefix_matches_encoded_keys(encoding_cls, separator):
+    """The prefix is what zarr puts before the coordinates of a chunk key."""
+    encoding = encoding_cls(separator=separator)
+    expected = f"{chunks_prefix(encoding)}1{separator}2"
+    assert encoding.encode_chunk_key((1, 2)) == expected
 
 
 def test_unsupported_chunk_key_encoding(tmp_path):
@@ -385,8 +388,7 @@ def test_build_chunk_manifest_skips_normalized_directory_marker():
             array_path="x",
             store_base_uri="memory://bucket/store.zarr",
             metadata=metadata,
-            on_disk_zarr_format=ZarrFormat.V2,
-            on_disk_separator=".",
+            on_disk_encoding=V2ChunkKeyEncoding(separator="."),
         )
     )
 
@@ -396,20 +398,20 @@ def test_build_chunk_manifest_skips_normalized_directory_marker():
 
 
 @pytest.mark.parametrize(
-    "zarr_format,separator,listed_keys,expected_key",
+    "zarr_format,encoding,listed_keys,expected_key",
     [
         # marker for a chunk subdirectory, which only exists when chunk keys are
         # themselves nested (V2 dimension_separator="/", or any V3 array)
         pytest.param(
-            ZarrFormat.V2,
-            "/",
+            2,
+            V2ChunkKeyEncoding(separator="/"),
             {"x/0/0": 4, "x/0": 0, "x": 0},
             "0.0",
             id="v2-nested-marker",
         ),
         pytest.param(
-            ZarrFormat.V3,
-            "/",
+            3,
+            DefaultChunkKeyEncoding(separator="/"),
             {"x/c/0/0": 4, "x/c/0": 0, "x/c": 0},
             "0.0",
             id="v3-nested-marker",
@@ -417,8 +419,8 @@ def test_build_chunk_manifest_skips_normalized_directory_marker():
         # an object keyed at the chunks prefix itself that isn't zero-byte, so
         # isn't recognisable as a directory marker by its size
         pytest.param(
-            ZarrFormat.V2,
-            "/",
+            2,
+            V2ChunkKeyEncoding(separator="/"),
             {"x/0/0": 4, "x": 7},
             "0.0",
             id="v2-nonempty-object-at-prefix",
@@ -426,7 +428,7 @@ def test_build_chunk_manifest_skips_normalized_directory_marker():
     ],
 )
 def test_build_chunk_manifest_skips_nested_directory_markers(
-    zarr_format, separator, listed_keys, expected_key
+    zarr_format, encoding, listed_keys, expected_key
 ):
     """Only keys shaped like a genuine chunk key (one coordinate component per
     dimension, nested under the chunks prefix) are treated as chunks.
@@ -453,7 +455,7 @@ def test_build_chunk_manifest_skips_nested_directory_markers(
         chunks=(5, 5),
         dtype="int8",
         store=metadata_store,
-        zarr_format=zarr_format.value,
+        zarr_format=zarr_format,
     )
     metadata = metadata_as_v3(zarr_array.metadata)
 
@@ -463,8 +465,7 @@ def test_build_chunk_manifest_skips_nested_directory_markers(
             array_path="x",
             store_base_uri="memory://bucket/store.zarr",
             metadata=metadata,
-            on_disk_zarr_format=zarr_format,
-            on_disk_separator=separator,
+            on_disk_encoding=encoding,
         )
     )
 

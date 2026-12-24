@@ -45,9 +45,19 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
 - Minimum required version of Zarr-Python is now `3.5.0` (previously `3.1.6`), and minimum required version of
   numcodecs is now `0.18.0` (previously `0.15.1`).
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` keeps an attribute that is an array of one element as a list of one, except in netCDF-4 files.
+  It used to make every such attribute a scalar, which netCDF-4 needs, because it writes an attribute with one value
+  that way. In other HDF5 files the two are different, and a list of one name, for example, became a string. Scalar
+  attributes are scalars as before, and so are the CF attributes that only ever have one value, such as `_FillValue`,
+  `units` and `scale_factor`.
+  ([#1139](https://github.com/zarr-developers/VirtualiZarr/issues/1139)).
+  By [Ben Dichter](https://github.com/bendichter).
 
 ### Bug fixes
 
+- `np.stack` and `np.expand_dims` now interpret negative axes relative to the output rank
+  of a `ManifestArray`. For example, `axis=-1` inserts the new dimension at the end.
+  By [Chorispora](https://github.com/Chorispora).
 - `HDF4Parser` now returns the right values for floating-point arrays and attributes. They were read with the wrong
   byte order, so for example the latitudes and longitudes in MOD05_L2 files were silently wrong. It also no longer cuts
   attributes that hold several values, such as `valid_range`, to the first one, drops arrays that share their name with
@@ -74,11 +84,23 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
   that file were silently treated as missing. References with missing chunks can now also be opened when both pandas 3 and
   `pyarrow` are installed.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` can now open HDF5 files in which a dimension scale was never saved, which failed with *"Unspecified error in
+  H5DSiterate_scales"* ([h5py/h5py#2412](https://github.com/h5py/h5py/issues/2412)). Such a dimension gets a
+  `phony_dim_N` name, like one without a scale.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Slicing an uncompressed virtual array within a single chunk now trims inlined chunks to the selected
   rows, as it already did for virtual chunk references. Previously the inlined chunk kept all of its
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
   Closes [#1153](https://github.com/zarr-developers/VirtualiZarr/issues/1153).
   By [Raphael Fakhri](https://github.com/RaphaelFakhri).
+- Writing a `ZarrParser` dataset to Icechunk with `mode="a"` onto existing arrays no longer fails on
+  `chunk_key_encoding`.
+  Closes [#1183](https://github.com/zarr-developers/VirtualiZarr/issues/1183),
+  fixed in [#1185](https://github.com/zarr-developers/VirtualiZarr/pull/1185).
+  By [Selman Özleyen](https://github.com/selmanozleyen).
+- Writing to Icechunk with `mode="a"` onto existing scalar arrays, such as grid mapping variables, no longer fails on
+  `dimension_names`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `ZarrParser` and `ZippedZarrParser` now find the chunks of Zarr V3 arrays that use the `"v2"` chunk key
   encoding, such as arrays migrated from V2 by zarr-python's `migrate_to_v3`. Their chunk keys were looked for
   under a `c` prefix, so the manifest silently came back empty.
@@ -101,6 +123,11 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
   chunks can't be decoded.
   Closes [#770](https://github.com/zarr-developers/VirtualiZarr/issues/770).
   By [maoji-y](https://github.com/maoji-y).
+- `HDFParser` now checks the size of each stored chunk before it reads strings, object references or compound values
+  from it, and raises a `ValueError` if the size is wrong. HDF5 only checks this itself from version 2.2.0, and h5py's
+  wheels include an older one. Compound values with strings or references can no longer be read from an HDF5 virtual
+  dataset, because its chunks belong to other datasets.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
   By [Tom Nicholas](https://github.com/TomNicholas).
@@ -111,6 +138,13 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
   By [Tom Nicholas](https://github.com/TomNicholas).
 - `ENVIParser` now reads long header lines in time proportional to their length, where a line of many spaces could
   previously take seconds or more.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` now raises a `ValueError` if a file's links to groups would make it copy more than 10,000 groups and
+  arrays. It copies a group for each link to it, so if every group links to the next one twice, the number of copies
+  doubles with each level, and parsing could use up all memory. A group that links to itself, or to a group above it,
+  now raises the same error, where a hard link used to end in a `RecursionError`.
+  `HDFParser(links_and_references=True)` opens both kinds of file, because it records links instead of copying their
+  targets.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - `HDF4Parser` now raises a `ValueError` for malformed files whose blocks form a loop, instead of never finishing.
   By [Tom Nicholas](https://github.com/TomNicholas).
@@ -131,6 +165,10 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
 
 ### Internal changes
 
+- The Zarr parsers now describe how an array's chunk keys are laid out with zarr-python's own chunk key encoding
+  classes, replacing the internal `ZarrFormat` enum. Its name was misleading, because Zarr V3 arrays can use the
+  `"v2"` chunk key encoding.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Fixed a test that failed with zarr 3.5.0. It used a Delta filter for 64-bit integers on an array of 32-bit integers,
   which zarr now refuses to write.
   By [Tom Nicholas](https://github.com/TomNicholas).
