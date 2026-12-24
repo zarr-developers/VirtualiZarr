@@ -646,7 +646,7 @@ def _values_read_while_parsing(f, kind: str) -> np.ndarray:
     return np.array(list(zip(names, range(5))), dtype=dtype)
 
 
-def _assert_values(url: str, kind: str, expected: np.ndarray) -> None:
+def _assert_values(url, kind, expected):
     store = _parse(url, links_and_references=True)
     actual = zarr.open_group(store, mode="r", zarr_format=3)["data"][...]
     if kind == "references":
