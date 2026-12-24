@@ -146,6 +146,11 @@
   By [Tom Nicholas](https://github.com/TomNicholas).
 - `HDF4Parser` now raises a `ValueError` for malformed files whose blocks form a loop, instead of never finishing.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- Writing to a `region` with `to_icechunk` now keeps the existing group's attributes, as xarray's `to_zarr` does.
+  Previously they were overwritten by the attributes of the dataset being written, and coordinates missing from that
+  dataset could become data variables.
+  Fixed in [#1189](https://github.com/zarr-developers/VirtualiZarr/pull/1189).
+  By [Rise](https://github.com/rise11hx-cmyk).
 
 ### Documentation
 
