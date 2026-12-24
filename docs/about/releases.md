@@ -43,6 +43,13 @@
 - Minimum required version of Zarr-Python is now `3.5.0` (previously `3.1.6`), and minimum required version of
   numcodecs is now `0.18.0` (previously `0.15.1`).
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` keeps an attribute that is an array of one element as a list of one, except in netCDF-4 files.
+  It used to make every such attribute a scalar, which netCDF-4 needs, because it writes an attribute with one value
+  that way. In other HDF5 files the two are different, and a list of one name, for example, became a string. Scalar
+  attributes are scalars as before, and so are the CF attributes that only ever have one value, such as `_FillValue`,
+  `units` and `scale_factor`.
+  ([#1139](https://github.com/zarr-developers/VirtualiZarr/issues/1139)).
+  By [Ben Dichter](https://github.com/bendichter).
 
 ### Bug fixes
 
@@ -89,6 +96,9 @@
   Closes [#1183](https://github.com/zarr-developers/VirtualiZarr/issues/1183),
   fixed in [#1185](https://github.com/zarr-developers/VirtualiZarr/pull/1185).
   By [Selman Özleyen](https://github.com/selmanozleyen).
+- Writing to Icechunk with `mode="a"` onto existing scalar arrays, such as grid mapping variables, no longer fails on
+  `dimension_names`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `ZarrParser` and `ZippedZarrParser` now find the chunks of Zarr V3 arrays that use the `"v2"` chunk key
   encoding, such as arrays migrated from V2 by zarr-python's `migrate_to_v3`. Their chunk keys were looked for
   under a `c` prefix, so the manifest silently came back empty.

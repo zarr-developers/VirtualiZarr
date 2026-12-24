@@ -954,3 +954,96 @@ def test_fillvalue_runtime_error():
 
     result = _get_fill_value(dataset)
     assert result == np.ma.default_fill_value(dtype)
+
+
+@pytest.fixture
+def one_element_attributes_hdf5_url(tmp_path) -> str:
+    filepath = str(tmp_path / "one_element.h5")
+    with h5py.File(filepath, "w") as f:
+        f.attrs["scalar"] = 0
+        f.attrs["one_int"] = np.array([0])
+        f.attrs["one_str"] = np.array(["a"], dtype=h5py.string_dtype())
+        f.attrs["one_bytes"] = np.array([b"a"])
+        f.attrs["two_strs"] = np.array(["a", "b"], dtype=h5py.string_dtype())
+        f["data"] = np.arange(3.0)
+        f["data"].attrs["colnames"] = np.array(["x"], dtype=h5py.string_dtype())
+        f["data"].attrs["_FillValue"] = np.array([np.nan])
+    return f"file://{filepath}"
+
+
+@pytest.fixture
+def netcdf4_attributes_url(tmp_path) -> str:
+    pytest.importorskip("netCDF4")
+    filepath = str(tmp_path / "attributes.nc")
+    ds = xr.Dataset(
+        {"t": ("x", np.arange(3.0), {"scale": 2.0, "units": "m", "valid": [1, 2]})},
+        attrs={"version": 1},
+    )
+    ds.to_netcdf(filepath, engine="netcdf4")
+    return f"file://{filepath}"
+
+
+@requires_hdf5plugin
+@requires_imagecodecs
+class TestOneElementAttributes:
+    def test_kept_as_lists_outside_netcdf(self, one_element_attributes_hdf5_url):
+        group = _parse(one_element_attributes_hdf5_url)._group
+        attrs = group.metadata.attributes
+        assert attrs["scalar"] == 0
+        assert attrs["one_int"] == [0]
+        assert attrs["one_str"] == ["a"]
+        assert attrs["one_bytes"] == ["a"]
+        assert attrs["two_strs"] == ["a", "b"]
+        data = group.arrays["data"].metadata
+        assert data.attributes["colnames"] == ["x"]
+        # _FillValue only ever has one value
+        assert not isinstance(data.attributes["_FillValue"], list)
+
+    def test_squeezed_in_netcdf4(self, netcdf4_attributes_url):
+        group = _parse(netcdf4_attributes_url)._group
+        assert group.metadata.attributes["version"] == 1
+        attrs = group.arrays["t"].metadata.attributes
+        assert attrs["scale"] == 2.0
+        assert attrs["units"] == "m"
+        assert attrs["valid"] == [1, 2]
+
+    @pytest.mark.parametrize("group", [None, "sub", "sub/deeper"])
+    def test_netcdf4_without_ncproperties(self, tmp_path, group):
+        # netCDF-C before 4.4.1 didn't write _NCProperties, only dimension scales
+        filepath = str(tmp_path / "old.nc")
+        with h5py.File(filepath, "w") as f:
+            sub = f.create_group("sub")
+            sub["x"] = np.arange(3.0)
+            sub["x"].make_scale("x")
+            for g in (f, sub, sub.create_group("deeper")):
+                g.attrs["version"] = np.array([2])
+        parsed = _parse(f"file://{filepath}", group=group)._group
+        assert parsed.metadata.attributes["version"] == 2
+
+    @pytest.mark.parametrize("dtype", [h5py.string_dtype(), "S"])
+    def test_cf_attributes_decoded_outside_netcdf(self, tmp_path, dtype):
+        filepath = str(tmp_path / "cf.h5")
+        with h5py.File(filepath, "w") as f:
+            f["time"] = np.arange(3)
+            units = np.array(["days since 2000-01-01"], dtype=dtype)
+            f["time"].attrs["units"] = units
+            f["time"].attrs["calendar"] = np.array(["standard"], dtype=dtype)
+            f["packed"] = np.array([-2, 0, 1], dtype="int16")
+            f["packed"].attrs["_Unsigned"] = np.array(["true"], dtype=dtype)
+            f["packed"].attrs["scale_factor"] = np.array([2.0])
+            f["packed"].attrs["add_offset"] = np.array([1.0])
+        store = _parse(f"file://{filepath}")
+        with xr.open_zarr(store, consolidated=False, zarr_format=3) as ds:
+            assert ds["time"].values[1] == np.datetime64("2000-01-02")
+            # -2 is 65534 as an unsigned 16-bit integer
+            np.testing.assert_array_equal(ds["packed"], [65534 * 2 + 1, 1, 3])
+
+    def test_variable_length_numbers(self, tmp_path):
+        filepath = str(tmp_path / "vlen.h5")
+        with h5py.File(filepath, "w") as f:
+            for name, rows in {"one": [[1, 2]], "two": [[1, 2], [3]]}.items():
+                value = np.empty(len(rows), dtype=object)
+                value[:] = [np.array(row) for row in rows]
+                f.attrs.create(name, value, dtype=h5py.vlen_dtype(np.int64))
+        attrs = _parse(f"file://{filepath}")._group.metadata.attributes
+        assert attrs == {"one": [[1, 2]], "two": [[1, 2], [3]]}

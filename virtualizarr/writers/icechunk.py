@@ -632,7 +632,8 @@ def _check_existing_array_matches(
     requested = dataclasses.replace(
         metadata,
         attributes={},
-        dimension_names=tuple(dimension_names),
+        # zarr stores the empty dimension names of a scalar array as None
+        dimension_names=tuple(dimension_names) or None,
         # ZarrParser keeps "." in the manifest; the written array always uses this
         chunk_key_encoding=CHUNK_KEY_ENCODING,
     ).to_dict()
