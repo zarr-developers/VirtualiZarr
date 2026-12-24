@@ -119,12 +119,12 @@ class TestReadAhead:
             f["one"].id.chunk_iter(lambda info: None)
         assert len(store.get_ranges_calls) == calls
 
-    def test_off(self, written_in_pieces):
+    def test_off_by_default(self, written_in_pieces):
         _, filepath = written_in_pieces
         url = f"file://{filepath}"
         counting = CountingStore()
         registry = ObjectStoreRegistry({"file://": counting})
-        store = HDFParser(read_ahead=False)(url=url, registry=registry)
+        store = HDFParser()(url=url, registry=registry)
         assert len(store._group.arrays["one"].manifest._offsets) == 600
         # BlockStoreReader asks for one block at a time here; nothing is read ahead
         assert set(counting.get_ranges_calls) == {1}
@@ -135,7 +135,7 @@ class TestReadAhead:
             f.create_dataset("small", data=np.arange(10), chunks=(5,))
         counting = CountingStore()
         registry = ObjectStoreRegistry({"file://": counting})
-        HDFParser()(url=f"file://{filepath}", registry=registry)
+        HDFParser(read_ahead=True)(url=f"file://{filepath}", registry=registry)
         assert counting.head_calls == 1
         assert counting.get_ranges_calls == [1]
 
@@ -143,9 +143,34 @@ class TestReadAhead:
         _, filepath = written_in_pieces
         counting = CountingStore()
         registry = ObjectStoreRegistry({"file://": counting})
-        parser = HDFParser(reader_factory=EagerStoreReader)
+        parser = HDFParser(reader_factory=EagerStoreReader, read_ahead=True)
         parser(url=f"file://{filepath}", registry=registry)
         assert counting.get_ranges_calls == []
+
+    def test_failed_request_falls_back_to_normal_reads(self, written_in_pieces):
+        _, filepath = written_in_pieces
+
+        class FailsOnManyRanges(CountingStore):
+            """BlockStoreReader asks for one block at a time here, so only reading ahead fails."""
+
+            def get_ranges(self, path, *, starts, lengths, **kwargs):
+                if len(starts) > 1:
+                    self.get_ranges_calls.append(len(starts))
+                    raise OSError("simulated failure")
+                return super().get_ranges(
+                    path, starts=starts, lengths=lengths, **kwargs
+                )
+
+        url = f"file://{filepath}"
+        failing = FailsOnManyRanges()
+        results = []
+        for store, read_ahead in ((failing, True), (LocalStore(), False)):
+            registry = ObjectStoreRegistry({"file://": store})
+            parsed = HDFParser(read_ahead=read_ahead)(url=url, registry=registry)
+            results.append(_manifests(parsed))
+        assert results[0] == results[1]
+        # It isn't tried again for the other datasets
+        assert sum(n > 1 for n in failing.get_ranges_calls) == 1
 
     def test_without_get_ranges(self, written_in_pieces):
         _, filepath = written_in_pieces
@@ -162,7 +187,7 @@ class TestReadAhead:
 
         url = f"file://{filepath}"
         registry = ObjectStoreRegistry({"file://": NoGetRanges()})
-        parser = HDFParser(reader_factory=BufferedStoreReader)
+        parser = HDFParser(reader_factory=BufferedStoreReader, read_ahead=True)
         store = parser(url=url, registry=registry)
         assert len(store._group.arrays["one"].manifest._offsets) == 600
 
@@ -189,22 +214,25 @@ def test_parse_ignores_other_nodes():
     assert parse_chunk_index_node(b"TREE", 1000) is None
 
 
+def _index_node(level: int, children: list[int], node_size: int) -> bytes:
+    """A node of the chunk index of a 1D dataset."""
+    header = b"TREE" + struct.pack("<BBH", 1, level, len(children)) + b"\xff" * 16
+    # chunk size, filter mask, chunk offset, element offset, child address
+    body = b"".join(
+        struct.pack("<IIQQQ", 16, 0, 4 * i, 0, child)
+        for i, child in enumerate(children)
+    )
+    last_key = struct.pack("<IIQQ", 16, 0, 4 * len(children), 0)
+    return (header + body + last_key).ljust(node_size, b"\0")
+
+
 def test_repeated_children_are_fetched_once(tmp_path):
     """Every entry of each node points at the same node, one level down."""
     node_size, entries, root_level = 512, 8, 4
-
-    def node(level: int, child: int) -> bytes:
-        header = b"TREE" + struct.pack("<BBH", 1, level, entries) + b"\xff" * 16
-        # chunk size, filter mask, chunk offset, element offset, child address
-        body = b"".join(
-            struct.pack("<IIQQQ", 16, 0, 4 * i, 0, child) for i in range(entries)
-        )
-        last_key = struct.pack("<IIQQ", 16, 0, 4 * entries, 0)
-        return (header + body + last_key).ljust(node_size, b"\0")
-
     superblock = b"\x89HDF\r\n\x1a\n".ljust(node_size, b"\0")
     nodes = [
-        node(root_level - i, child=(i + 2) * node_size) for i in range(root_level + 1)
+        _index_node(root_level - i, [(i + 2) * node_size] * entries, node_size)
+        for i in range(root_level + 1)
     ]
     filepath = tmp_path / "repeated.bin"
     filepath.write_bytes(superblock + b"".join(nodes) + bytes(node_size))
@@ -217,3 +245,27 @@ def test_repeated_children_are_fetched_once(tmp_path):
     reader.read(node_size)
     # One block for the reader itself, then one node for each level below the root
     assert store.get_ranges_calls == [1] + [1] * root_level
+
+
+def test_limit_for_all_indexes_together(tmp_path):
+    """Each index fits in the file, but not all of them, because their nodes overlap."""
+    node_size, roots = 512, 8
+    superblock = b"\x89HDF\r\n\x1a\n".ljust(node_size, b"\0")
+    first_child = (roots + 1) * node_size
+    nodes = [
+        _index_node(1, [first_child + 16 * i, first_child + 16 * i + 8], node_size)
+        for i in range(roots)
+    ]
+    filepath = tmp_path / "overlapping.bin"
+    filepath.write_bytes(superblock + b"".join(nodes) + bytes(2 * node_size))
+
+    path = str(filepath).lstrip("/")
+    reader = ChunkIndexReadAhead(
+        BlockStoreReader(LocalStore(), path), LocalStore(), path
+    )
+    reader.read(8)
+    for i in range(roots):
+        reader.seek((i + 1) * node_size)
+        reader.read(node_size)
+    fetched_bytes = sum(len(node) for node in reader._nodes.values())
+    assert 0 < fetched_bytes <= filepath.stat().st_size

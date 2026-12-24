@@ -72,6 +72,7 @@ class KerchunkParquetParser:
             group=self.group,
             fs_root=self.fs_root,
             skip_variables=self.skip_variables,
+            registry=registry,
         )
 
         return ManifestStore(group=manifestgroup, registry=registry)

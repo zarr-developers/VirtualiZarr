@@ -18,10 +18,11 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
   ([#163](https://github.com/zarr-developers/VirtualiZarr/issues/163),
   [#872](https://github.com/zarr-developers/VirtualiZarr/issues/872)).
   By [Ben Dichter](https://github.com/bendichter).
-- `HDFParser` reads the chunk index of each chunked dataset ahead, a level at a time, fetching the nodes of a level in
-  parallel with the store's `get_ranges`, instead of one request per node as h5py walks it. On remote files whose
-  datasets have many chunks this made parsing 4-14x faster in our tests, and the result is unchanged. Pass `read_ahead=False` to
-  turn it off. ([#1140](https://github.com/zarr-developers/VirtualiZarr/issues/1140)).
+- `HDFParser(read_ahead=True)` reads the chunk index of each chunked dataset ahead, a level at a time, fetching the nodes
+  of a level in parallel with the store's `get_ranges`, instead of one request per node as h5py walks it. On remote
+  files whose chunk indexes are spread through the file this made parsing 4-14x faster in our tests, and the result is
+  unchanged. It is off by default, because it makes parsing slower for files whose indexes are stored close together,
+  such as cloud-optimized files. ([#1140](https://github.com/zarr-developers/VirtualiZarr/issues/1140)).
   By [Ben Dichter](https://github.com/bendichter).
 - `HDF4Parser` now reads HDF4 files itself instead of going through `kerchunk.hdf4.HDF4ToZarr`, so virtualizing an
   HDF4 file no longer requires `kerchunk`. It reads through the `ObjectStoreRegistry` like every other native parser,
@@ -41,6 +42,10 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
 - `HDF4Parser` now raises a `ValueError` for files without arrays, such as those that hold only raster images or tables,
   and for arrays whose compression it doesn't support. Before, some of those files gave an empty store, and the arrays
   only failed when read.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- The `remote` extra has been removed, and `universal-pathlib` is no longer a dependency, so installing VirtualiZarr no
+  longer installs `fsspec`. Everything is read through the `ObjectStoreRegistry` instead. If your own code needs `fsspec`,
+  `s3fs`, `aiohttp` or `requests`, install them yourself.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - `KerchunkParquetParser` no longer accepts `reader_options`. It now reads the references through the
   `ObjectStoreRegistry` it is given, as `KerchunkJSONParser` does, so register a store that covers the references as well
@@ -82,6 +87,10 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
   Internal checks for `ManifestArray`s now avoid `Variable.data`, so these variables stay lazily indexed until accessed.
   Closes [#1148](https://github.com/zarr-developers/VirtualiZarr/issues/1148),
   fixed in [#1151](https://github.com/zarr-developers/VirtualiZarr/pull/1151).
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` now raises a `NotImplementedError` for datasets with external storage, an HDF5 feature that keeps their
+  values in other files. Previously numbers were silently read as zeros, and compound values that contain strings were
+  read from those files, whether or not the `ObjectStoreRegistry` covered them.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - `to_kerchunk(format="parquet")` no longer raises a `KeyError` for datasets that have a scalar variable.
   By [Tom Nicholas](https://github.com/TomNicholas).
@@ -135,6 +144,11 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- `KerchunkJSONParser` and `KerchunkParquetParser` now look up the size of a file that a reference points to as a whole
+  through the `ObjectStoreRegistry`, like everything else they read. Previously they opened the path with
+  `universal-pathlib`, whether or not the registry covered it. References to whole files that the registry doesn't cover
+  now raise a `ValueError`, and relative paths to whole files are now resolved with `fs_root`.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Kerchunk references that hold Zarr format 2 metadata can now be opened when a float variable has a plain number as
   its `_FillValue` attribute, as `to_kerchunk` writes for loaded variables. Previously, this failed with versions of
@@ -193,6 +207,9 @@ VirtualiZarr no longer needs `kerchunk`: `HDF4Parser` now reads HDF4 files itsel
   By [Max Jones](https://github.com/maxrjones).
 - The check that `HDFParser` uses to recognize netCDF-4 files now reads the attributes of dimension scales itself, like
   the rest of the parser, and is no longer slow for groups that are deep inside others.
+  By [Tom Nicholas](https://github.com/TomNicholas).
+- What `HDFParser` reads ahead is now limited to the size of the file for all chunk indexes together, instead of for each
+  one, so that a malformed file with many arrays can't use up all memory.
   By [Tom Nicholas](https://github.com/TomNicholas).
 - Neither the tests nor the library itself need `kerchunk` any more. Roundtrip tests now read data back through a
   `ManifestStore`.

@@ -7,6 +7,7 @@ from typing import cast
 
 import numpy as np
 import ujson
+from obspec_utils.registry import ObjectStoreRegistry
 from xarray.backends.zarr import FillValueCoder
 from zarr.core.common import JSON
 from zarr.core.metadata import ArrayV3Metadata
@@ -19,7 +20,12 @@ from virtualizarr.manifests import (
     ManifestArray,
     ManifestGroup,
 )
-from virtualizarr.manifests.manifest import ChunkEntry, ChunkKey, join
+from virtualizarr.manifests.manifest import (
+    ChunkEntry,
+    ChunkKey,
+    join,
+    validate_and_normalize_path_to_uri,
+)
 from virtualizarr.manifests.utils import create_v3_array_metadata
 from virtualizarr.types.kerchunk import (
     KerchunkArrRefs,
@@ -111,6 +117,7 @@ def manifestgroup_from_kerchunk_refs(
     group: str | None = None,
     fs_root: str | None = None,
     skip_variables: Iterable[str] | None = None,
+    registry: ObjectStoreRegistry | None = None,
 ) -> ManifestGroup:
     """
     Construct a ManifestGroup from a dictionary of kerchunk references.
@@ -126,6 +133,9 @@ def manifestgroup_from_kerchunk_refs(
         Required if any paths are relative in order to turn them into absolute paths (which virtualizarr requires).
     skip_variables
         Variables to ignore when creating the ManifestGroup.
+    registry
+        An [ObjectStoreRegistry][obspec_utils.registry.ObjectStoreRegistry] that covers the files that the references
+        point to. Required if any reference is to a whole file, in order to look up the file's size.
 
     Returns
     -------
@@ -134,7 +144,11 @@ def manifestgroup_from_kerchunk_refs(
     """
     if _is_zarr_v3_refs(refs):
         return _manifestgroup_from_zarr_v3_refs(
-            refs, group=group, fs_root=fs_root, skip_variables=skip_variables
+            refs,
+            group=group,
+            fs_root=fs_root,
+            skip_variables=skip_variables,
+            registry=registry,
         )
 
     # both group=None and group='' mean to read root group
@@ -147,7 +161,9 @@ def manifestgroup_from_kerchunk_refs(
 
     # TODO support iterating over multiple nested groups
     marrs = {
-        arr_name: manifestarray_from_kerchunk_refs(refs, arr_name, fs_root=fs_root)
+        arr_name: manifestarray_from_kerchunk_refs(
+            refs, arr_name, fs_root=fs_root, registry=registry
+        )
         for arr_name in arr_names
     }
 
@@ -175,6 +191,7 @@ def _manifestgroup_from_zarr_v3_refs(
     group: str | None = None,
     fs_root: str | None = None,
     skip_variables: Iterable[str] | None = None,
+    registry: ObjectStoreRegistry | None = None,
 ) -> ManifestGroup:
     """
     Construct a ManifestGroup from kerchunk references that hold Zarr format 3 metadata.
@@ -223,7 +240,7 @@ def _manifestgroup_from_zarr_v3_refs(
             if chunk_key.startswith(array_prefix) and chunk_key != key
         }
         marrs[name] = _manifestarray_from_chunk_dict(
-            chunk_dict, metadata, fs_root=fs_root
+            chunk_dict, metadata, fs_root=fs_root, registry=registry
         )
 
     return ManifestGroup(arrays=marrs, attributes=group_metadata.get("attributes", {}))
@@ -294,6 +311,7 @@ def manifestarray_from_kerchunk_refs(
     refs: KerchunkStoreRefs,
     var_name: str,
     fs_root: str | None = None,
+    registry: ObjectStoreRegistry | None = None,
 ) -> ManifestArray:
     """Create a single ManifestArray by reading specific keys of a kerchunk references dict."""
 
@@ -302,13 +320,16 @@ def manifestarray_from_kerchunk_refs(
     # TODO probably need to update internals of this to use ArrayV3Metadata more neatly
     chunk_dict, metadata, zattrs = parse_array_refs(arr_refs)
     # we want to remove the _ARRAY_DIMENSIONS from the final variables' .attrs
-    return _manifestarray_from_chunk_dict(chunk_dict, metadata, fs_root=fs_root)
+    return _manifestarray_from_chunk_dict(
+        chunk_dict, metadata, fs_root=fs_root, registry=registry
+    )
 
 
 def _manifestarray_from_chunk_dict(
     chunk_dict: dict,
     metadata: ArrayV3Metadata,
     fs_root: str | None = None,
+    registry: ObjectStoreRegistry | None = None,
 ) -> ManifestArray:
     """Create a single ManifestArray from an array's metadata and its chunk references, keyed like ``"0.0"``."""
     if chunk_dict:
@@ -317,7 +338,7 @@ def _manifestarray_from_chunk_dict(
             metadata.chunks,
         )
         manifest = manifest_from_kerchunk_chunk_dict(
-            chunk_dict, fs_root=fs_root, shape=chunk_grid_shape
+            chunk_dict, fs_root=fs_root, shape=chunk_grid_shape, registry=registry
         )
         marr = ManifestArray(metadata=metadata, chunkmanifest=manifest)
     elif len(metadata.shape) != 0:
@@ -343,6 +364,7 @@ def manifest_from_kerchunk_chunk_dict(
     kerchunk_chunk_dict: dict[ChunkKey, str | tuple[str] | tuple[str, int, int]],
     fs_root: str | None = None,
     shape: tuple[int, ...] | None = None,
+    registry: ObjectStoreRegistry | None = None,
 ) -> ChunkManifest:
     """Create a single ChunkManifest from the mapping of keys to chunk information stored inside kerchunk array refs."""
 
@@ -360,7 +382,9 @@ def manifest_from_kerchunk_chunk_dict(
                 path="", offset=0, length=len(data), data=data
             )
         elif isinstance(v, (tuple, list)):
-            chunk_entries[k] = chunkentry_from_kerchunk(v, fs_root=fs_root)
+            chunk_entries[k] = chunkentry_from_kerchunk(
+                v, fs_root=fs_root, registry=registry
+            )
         else:
             raise TypeError(f"Unexpected type {type(v)} for chunk value: {v}")
     return ChunkManifest(entries=chunk_entries, shape=shape)
@@ -369,10 +393,9 @@ def manifest_from_kerchunk_chunk_dict(
 def chunkentry_from_kerchunk(
     path_and_byte_range_info: tuple[str] | tuple[str, int, int],
     fs_root: str | None = None,
+    registry: ObjectStoreRegistry | None = None,
 ) -> ChunkEntry:
     """Create a single validated ChunkEntry object from whatever kerchunk contains under that chunk key."""
-    from upath import UPath
-
     if not isinstance(path_and_byte_range_info, list):
         raise TypeError(
             f"Malformed Kerchunk chunk reference found. Expected JSON to deserialize to a list, but got type {type(path_and_byte_range_info)}"
@@ -383,8 +406,14 @@ def chunkentry_from_kerchunk(
 
         if isinstance(path, str):
             # Kerchunk uses a single string path with no offset or length as shorthand to mean "point to this entire file"
+            if registry is None:
+                raise ValueError(
+                    f"A registry is required to look up the size of {path}, which a reference points to as a whole"
+                )
+            url = validate_and_normalize_path_to_uri(path, fs_root=fs_root)
+            store, path_in_store = registry.resolve(url)
             offset = 0
-            length = UPath(path).stat().st_size
+            length = store.head(path_in_store)["size"]
 
         else:
             if isinstance(path, float) and math.isnan(path):

@@ -19,6 +19,7 @@ from virtualizarr.manifests import (
     ManifestStore,
 )
 from virtualizarr.parsers import KerchunkJSONParser, KerchunkParquetParser
+from virtualizarr.parsers.kerchunk.translator import manifestgroup_from_kerchunk_refs
 from virtualizarr.tests import requires_arro3_io, requires_fastparquet
 from virtualizarr.writers.kerchunk import kerchunk_refs_to_parquet
 from virtualizarr.xarray import open_virtual_dataset
@@ -219,6 +220,79 @@ def test_null_chunk_reference_treated_as_missing():
     assert chunk_entry["path"] == ""
     assert chunk_entry["offset"] == 0
     assert chunk_entry["length"] == 0
+
+
+@pytest.fixture(params=["json", pytest.param("parquet", marks=requires_arro3_io)])
+def parse_whole_file_reference(request, tmp_path) -> Callable:
+    """
+    Returns a function that parses references to an array whose only chunk is a file.
+
+    The registry covers the references, and one store in memory with the file data.bin.
+    """
+    (tmp_path / "registered").mkdir()
+    refs_url = f"file://{tmp_path}/registered/refs.{request.param}"
+    memory_store = obstore.store.MemoryStore()
+    memory_store.put("data.bin", np.arange(6, dtype="<i8").tobytes())
+    registry = ObjectStoreRegistry(
+        {
+            f"file://{tmp_path}/registered": obstore.store.LocalStore(
+                tmp_path / "registered"
+            ),
+            "memory://bucket": memory_store,
+        }
+    )
+
+    def parse(path: str, **kwargs) -> ManifestStore:
+        if request.param == "json":
+            refs = gen_ds_refs(chunks={"a/0.0": [path]})
+            (tmp_path / "registered" / "refs.json").write_text(ujson.dumps(refs))
+            return KerchunkJSONParser(**kwargs)(refs_url, registry=registry)
+        # Parquet references say the same with an offset and size of zero
+        refs = gen_ds_refs(chunks={"a/0.0": [path, 0, 0]})
+        kerchunk_refs_to_parquet(refs, refs_url)
+        return KerchunkParquetParser(**kwargs)(refs_url, registry=registry)
+
+    return parse
+
+
+@pytest.mark.parametrize(
+    "path, fs_root",
+    [("memory://bucket/data.bin", None), ("data.bin", "memory://bucket/")],
+    ids=["absolute", "relative"],
+)
+def test_whole_file_reference(parse_whole_file_reference, path, fs_root):
+    manifest_store = parse_whole_file_reference(path, fs_root=fs_root)
+
+    marr = manifest_store._group.arrays["a"]
+    assert marr.manifest.dict() == {
+        "0.0": {"path": "memory://bucket/data.bin", "offset": 0, "length": 48}
+    }
+    with xr.open_zarr(manifest_store, consolidated=False, zarr_format=3) as ds:
+        np.testing.assert_array_equal(ds["a"], [[0, 1, 2], [3, 4, 5]])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "file://{tmp_path}/data.bin",
+        "{tmp_path}/data.bin",
+        "simplecache::file://{tmp_path}/registered/data.bin",
+    ],
+)
+def test_whole_file_reference_outside_the_registry(
+    parse_whole_file_reference, tmp_path, path
+):
+    for directory in (tmp_path, tmp_path / "registered"):
+        (directory / "data.bin").write_bytes(bytes(48))
+
+    with pytest.raises(ValueError, match="Could not find an ObjectStore"):
+        parse_whole_file_reference(path.format(tmp_path=tmp_path))
+
+
+def test_whole_file_reference_needs_a_registry():
+    refs = gen_ds_refs(chunks={"a/0.0": ["memory://bucket/data.bin"]})
+    with pytest.raises(ValueError, match="registry"):
+        manifestgroup_from_kerchunk_refs(refs)
 
 
 @requires_arro3_io
