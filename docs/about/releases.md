@@ -46,6 +46,9 @@
 
 ### Bug fixes
 
+- `np.stack` and `np.expand_dims` now interpret negative axes relative to the output rank
+  of a `ManifestArray`. For example, `axis=-1` inserts the new dimension at the end.
+  By [Chorispora](https://github.com/Chorispora).
 - `HDF4Parser` now returns the right values for floating-point arrays and attributes. They were read with the wrong
   byte order, so for example the latitudes and longitudes in MOD05_L2 files were silently wrong. It also no longer cuts
   attributes that hold several values, such as `valid_range`, to the first one, drops arrays that share their name with
