@@ -1164,7 +1164,7 @@ def _is_netcdf4(group: H5Group) -> bool:
         return True
 
     def is_scale(obj) -> bool:
-        return isinstance(obj, h5py.Dataset) and obj.is_scale
+        return isinstance(obj, h5py.Dataset) and _is_dimension_scale(obj)
 
     # visititems stops at the first result that isn't None
     if group.visititems(lambda _, obj: is_scale(obj) or None):
