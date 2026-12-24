@@ -103,6 +103,11 @@
   chunks can't be decoded.
   Closes [#770](https://github.com/zarr-developers/VirtualiZarr/issues/770).
   By [maoji-y](https://github.com/maoji-y).
+- `HDFParser` now checks the size of each stored chunk before it reads strings, object references or compound values
+  from it, and raises a `ValueError` if the size is wrong. HDF5 only checks this itself from version 2.2.0, and h5py's
+  wheels include an older one. Compound values with strings or references can no longer be read from an HDF5 virtual
+  dataset, because its chunks belong to other datasets.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
   By [Tom Nicholas](https://github.com/TomNicholas).
