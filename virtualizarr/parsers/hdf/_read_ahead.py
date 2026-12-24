@@ -103,6 +103,7 @@ class ChunkIndexReadAhead:
         # userblock puts after the start of the file
         self._base: int | None = None
         self._nodes: dict[int, bytes] = {}  # read ahead, by position in the file
+        self._fetched_bytes = 0  # the size of all those nodes together
         self._done: set[int] = set()  # nodes whose children are read ahead
         self._failed = False  # whether a request to read ahead has failed
 
@@ -143,7 +144,6 @@ class ChunkIndexReadAhead:
             return
         size = len(node)
         file_size = self._file_size()
-        fetched_bytes = 0
         level = [node]
         while level:
             wanted: list[int] = []
@@ -158,9 +158,9 @@ class ChunkIndexReadAhead:
                 if start < file_size and start not in self._nodes
             ]
             lengths = [min(size, file_size - start) for start in starts]
-            fetched_bytes += sum(lengths)
-            # The nodes of a valid index don't overlap, so they fit in the file
-            if not starts or fetched_bytes > file_size:
+            self._fetched_bytes += sum(lengths)
+            # The nodes of a valid file don't overlap, so all of them fit in the file
+            if not starts or self._fetched_bytes > file_size:
                 return
             try:
                 fetched = self._store.get_ranges(
