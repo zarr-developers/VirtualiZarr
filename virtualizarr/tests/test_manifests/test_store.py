@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import obstore as obs
 import pytest
+import zarr
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import MemoryStore
 from zarr.abc.store import (
@@ -17,6 +18,7 @@ from zarr.abc.store import (
 )
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.sync import _collect_aiterator
+from zarr.errors import ArrayNotFoundError, GroupNotFoundError
 
 from virtualizarr.manifests import (
     ChunkManifest,
@@ -24,7 +26,7 @@ from virtualizarr.manifests import (
     ManifestGroup,
     ManifestStore,
 )
-from virtualizarr.manifests.store import parse_manifest_index
+from virtualizarr.manifests.store import _transform_byte_range, parse_manifest_index
 from virtualizarr.manifests.utils import CHUNK_KEY_SEPARATORS, create_v3_array_metadata
 from virtualizarr.tests import (
     requires_hdf5plugin,
@@ -268,6 +270,33 @@ def empty_memory_store():
     return ManifestStore(registry=registry, group=manifest_group)
 
 
+@pytest.mark.parametrize(
+    "byte_range, expected_start, expected_end",
+    [
+        (RangeByteRequest(np.int64(4), np.int64(8)), 4, 8),  # type: ignore[arg-type]
+        (OffsetByteRequest(np.int64(4)), 4, 100),  # type: ignore[arg-type]
+        (SuffixByteRequest(np.int64(4)), 96, 100),  # type: ignore[arg-type]
+    ],
+)
+def test_transform_byte_range_with_numpy_integers(
+    byte_range, expected_start, expected_end
+):
+    """Manifests store offsets as uint64, and zarr can request ranges with int64."""
+    # the first integer that a float64 cannot represent
+    chunk_start = 2**53 + 1
+
+    result = _transform_byte_range(
+        byte_range,
+        chunk_start=np.uint64(chunk_start),
+        chunk_end_exclusive=np.uint64(chunk_start + 100),
+    )
+
+    assert result.start == chunk_start + expected_start
+    assert result.end == chunk_start + expected_end
+    assert not isinstance(result.start, float)
+    assert not isinstance(result.end, float)
+
+
 @requires_obstore
 class TestManifestStore:
     def test_manifest_store_properties(self, local_store):
@@ -309,6 +338,35 @@ class TestManifestStore:
         store = request.getfixturevalue(manifest_store)
         with pytest.raises(ValueError, match=r"Key requested is a group"):
             await store.get("subgroup", prototype=default_buffer_prototype())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "missing",
+            "missing/zarr.json",
+            "subgroup/missing/zarr.json",
+            "foo/missing/zarr.json",
+            "missing/c.0.0",
+        ],
+    )
+    async def test_get_missing_key(self, empty_memory_store, key):
+        observed = await empty_memory_store.get(
+            key, prototype=default_buffer_prototype()
+        )
+        assert observed is None
+
+    @pytest.mark.asyncio
+    async def test_get_chunk_below_array(self, local_store):
+        prototype = default_buffer_prototype()
+        assert await local_store.get("foo/c.0.0", prototype=prototype) is not None
+        assert await local_store.get("foo/missing/c.0.0", prototype=prototype) is None
+
+    def test_open_missing_node(self, empty_memory_store):
+        with pytest.raises(GroupNotFoundError):
+            zarr.open_group(empty_memory_store, path="missing", mode="r")
+        with pytest.raises(ArrayNotFoundError):
+            zarr.open_array(empty_memory_store, path="foo/missing", mode="r")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -563,6 +621,21 @@ class TestToVirtualXarray:
 
         vds["data"][:1].values
         assert len(chunk_reads) == 1
+
+    @pytest.mark.parametrize("method", ["to_virtual_dataset", "to_virtual_datatree"])
+    def test_empty_loadable_variables_reads_no_chunks(self, manifest_array, method):
+        # no store is registered, so trying to read any chunk would raise
+        marr = manifest_array(
+            shape=(5,), chunks=(5,), dimension_names=["x"], codecs=None
+        )
+        manifest_store = ManifestStore(
+            ManifestGroup(arrays={"x": marr}, attributes={}),
+            registry=ObjectStoreRegistry(),
+        )
+
+        virtual = getattr(manifest_store, method)(loadable_variables=[])
+
+        assert isinstance(virtual["x"].variable.data, ManifestArray)
 
     def _store_with_oversized_chunk(self, manifest_array, store):
         # a (non-coordinate) variable whose chunk is larger than its shape, e.g.

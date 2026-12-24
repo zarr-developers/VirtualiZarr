@@ -1,4 +1,5 @@
 import warnings
+import zlib
 
 import h5py  # type: ignore
 import numpy as np
@@ -61,6 +62,19 @@ class TestDatasetDims:
     def test_multiple_dimension_scales(self, multiple_dimension_scales_hdf5_url):
         with pytest.raises(ValueError, match="dimension scales attached"):
             manifest_store_from_hdf_url(multiple_dimension_scales_hdf5_url)
+
+    def test_unsaved_dimension_scale(self, unsaved_dimension_scale_hdf5_url):
+        # https://github.com/h5py/h5py/issues/2412
+        manifest_store = manifest_store_from_hdf_url(unsaved_dimension_scale_hdf5_url)
+        assert manifest_store._group.arrays["data"].metadata.dimension_names == (
+            "phony_dim_0",
+        )
+
+    def test_other_class(self, image_hdf5_url):
+        manifest_store = manifest_store_from_hdf_url(image_hdf5_url)
+        assert manifest_store._group.arrays["data"].metadata.dimension_names == (
+            "phony_dim_0",
+        )
 
     def test_no_dimension_scales(self, no_chunks_hdf5_url):
         manifest_store = manifest_store_from_hdf_url(no_chunks_hdf5_url)
@@ -480,6 +494,67 @@ class TestLinks:
         }
         np.testing.assert_array_equal(root["values"][...], np.arange(3.0))
 
+    def test_group_is_copied_for_each_link(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "copies.h5")
+        with h5py.File(filepath, "w") as f:
+            f["a/x"] = np.arange(3)
+            f["a/y"] = np.arange(3)
+            f["b"] = f["a"]
+            f["c"] = h5py.SoftLink("/a")
+        # Two arrays in each of the two extra groups
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 4)
+        group = _parse(f"file://{filepath}")._group
+        arrays = {name: sorted(member.arrays) for name, member in group.groups.items()}
+        assert arrays == {"a": ["x", "y"], "b": ["x", "y"], "c": ["x", "y"]}
+
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 3)
+        with pytest.raises(ValueError, match="more than 3 copies"):
+            _parse(f"file://{filepath}")
+
+    def test_too_many_copies(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "nested.h5")
+        with h5py.File(filepath, "w") as f:
+            group = f["/"]
+            for _ in range(6):  # each level doubles the number of paths to the next one
+                linked = group.create_group("first")
+                group["second"] = linked
+                group = linked
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 20)
+        with pytest.raises(ValueError, match="links_and_references=True"):
+            _parse(f"file://{filepath}")
+        root = _parse(f"file://{filepath}", links_and_references=True)._group
+        assert root.metadata.attributes["links_references"]["links"] == {
+            "second": {"ref": {"node": "first"}}
+        }
+
+    def test_shared_array_is_not_limited(self, tmp_path, monkeypatch):
+        filepath = str(tmp_path / "shared.h5")
+        with h5py.File(filepath, "w") as f:
+            f["time"] = np.arange(3)
+            for n in range(30):
+                f.create_group(f"run{n}")["time"] = f["time"]
+        monkeypatch.setattr("virtualizarr.parsers.hdf.hdf._MAX_COPIES", 20)
+        groups = _parse(f"file://{filepath}")._group.groups
+        assert len(groups) == 30
+        assert all(list(group.arrays) == ["time"] for group in groups.values())
+
+    @pytest.mark.parametrize("link", ["hard", "soft"])
+    @pytest.mark.parametrize(
+        "target, node", [("/", "../.."), ("/a", ".."), ("/a/b", ".")]
+    )
+    def test_circular_link(self, tmp_path, link, target, node):
+        filepath = str(tmp_path / "circular.h5")
+        with h5py.File(filepath, "w") as f:
+            f.create_group("a/b")
+            f["a/b/loop"] = f[target] if link == "hard" else h5py.SoftLink(target)
+        with pytest.raises(ValueError, match="links_and_references=True"):
+            _parse(f"file://{filepath}")
+        root = _parse(f"file://{filepath}", links_and_references=True)._group
+        group = root.groups["a"].groups["b"]
+        assert group.metadata.attributes["links_references"]["links"] == {
+            "loop": {"ref": {"node": node}}
+        }
+
 
 @pytest.fixture
 def reference_attributes_hdf5_url(tmp_path) -> str:
@@ -615,12 +690,130 @@ class TestCompoundObjectFields:
             "links_references" not in store._group.arrays["names"].metadata.attributes
         )
 
+    def test_virtual_dataset(self, tmp_path):
+        filepath = str(tmp_path / "virtual.h5")
+        with h5py.File(filepath, "w") as f:
+            dtype = np.dtype([("id", "<i8"), ("name", h5py.string_dtype())])
+            f.create_dataset("source", data=np.array([(1, "a")], dtype=dtype))
+            layout = h5py.VirtualLayout((1,), dtype)
+            layout[:] = h5py.VirtualSource(f["source"])
+            f.create_virtual_dataset("virtual", layout)
+        with pytest.raises(NotImplementedError, match="virtual dataset"):
+            _parse(f"file://{filepath}")
+
     def test_numeric_compound_is_still_referenced(self, compound_hdf5_url):
         store = _parse(compound_hdf5_url, links_and_references=True)
         marr = store._group.arrays["numeric"]
         assert not marr.manifest._inlined
         numeric = zarr.open_group(store, mode="r", zarr_format=3)["numeric"]
         assert numeric[...].tolist() == [(1, 2.0), (3, 4.0)]
+
+
+def _values_read_while_parsing(f, kind: str) -> np.ndarray:
+    """Five values of a type that HDFParser reads instead of referencing its chunks."""
+    names = ["a", "bb", "ccc", "", "e"]
+    if kind == "strings":
+        return np.array(names, dtype=h5py.string_dtype())
+    if kind == "references":
+        return np.array([f.ref] * 5, dtype=h5py.ref_dtype)
+    dtype = np.dtype([("name", h5py.string_dtype()), ("id", "<i2")])
+    return np.array(list(zip(names, range(5))), dtype=dtype)
+
+
+def _assert_values(url, kind, expected):
+    store = _parse(url, links_and_references=True)
+    actual = zarr.open_group(store, mode="r", zarr_format=3)["data"][...]
+    if kind == "references":
+        expected = np.full(expected.shape, "..")  # the root group, seen from /data
+    assert actual.tolist() == expected.tolist()
+
+
+@requires_hdf5plugin
+@requires_imagecodecs
+@pytest.mark.parametrize("kind", ["strings", "references", "compound"])
+class TestChunkSizes:
+    @pytest.mark.parametrize(
+        "file_options, options",
+        [
+            pytest.param({}, {}, id="uncompressed"),
+            pytest.param({}, {"compression": "gzip", "shuffle": True}, id="shuffle"),
+            pytest.param({}, {"compression": "lzf"}, id="lzf"),
+            pytest.param({"userblock_size": 512}, {}, id="user-block"),
+            pytest.param(
+                {"libver": "latest"},
+                {"compression": "gzip", "maxshape": (3, None)},
+                id="unlimited-second-dimension",
+            ),
+        ],
+    )
+    def test_valid_chunks(self, tmp_path, kind, file_options, options):
+        filepath = str(tmp_path / "valid.h5")
+        with h5py.File(filepath, "w", **file_options) as f:
+            row = _values_read_while_parsing(f, kind)
+            values = np.array([row] * 3, dtype=row.dtype)
+            f.create_dataset(
+                "data", data=values, dtype=values.dtype, chunks=(2, 2), **options
+            )
+        _assert_values(f"file://{filepath}", kind, values)
+
+    def test_repeated_and_skipped_filters(self, tmp_path, kind):
+        filepath = str(tmp_path / "filters.h5")
+        with h5py.File(filepath, "w") as f:
+            values = _values_read_while_parsing(f, kind)
+            plist = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+            plist.set_chunk((4,))
+            plist.set_deflate(1)
+            plist.set_deflate(1)
+            h5py.h5d.create(
+                f.id,
+                b"data",
+                h5py.h5t.py_create(values.dtype, logical=True),
+                h5py.h5s.create_simple((5,)),
+                plist,
+            )
+            f["data"][...] = values
+            chunk = zlib.decompress(f["data"].id.read_direct_chunk((0,))[1])
+            # The bits of the mask are the filters that this chunk doesn't use
+            f["data"].id.write_direct_chunk((0,), chunk, filter_mask=0b10)
+        _assert_values(f"file://{filepath}", kind, values)
+
+    @pytest.mark.parametrize(
+        "stored",
+        [zlib.compress(bytes(8)), zlib.compress(bytes(8000)), b"not compressed"],
+        ids=["too-small", "too-large", "not-compressed"],
+    )
+    def test_invalid_chunk(self, tmp_path, kind, stored):
+        filepath = str(tmp_path / "invalid.h5")
+        with h5py.File(filepath, "w") as f:
+            values = _values_read_while_parsing(f, kind)
+            f.create_dataset(
+                "data", data=values, dtype=values.dtype, chunks=(4,), compression="gzip"
+            )
+            f["data"].id.write_direct_chunk((0,), stored)
+        with pytest.raises(ValueError, match="of dataset '/data'"):
+            _parse(f"file://{filepath}", links_and_references=True)
+
+
+@requires_hdf5plugin
+@requires_imagecodecs
+@pytest.mark.parametrize("holder", ["dataset", "attribute"])
+def test_compound_that_h5py_misreads(tmp_path, holder):
+    # A bfloat16, for which NumPy has no type: a sign bit, 8 exponent bits, 7 others
+    bfloat16 = h5py.h5t.IEEE_F16LE.copy()
+    bfloat16.set_fields(15, 7, 8, 0, 7)
+    bfloat16.set_ebias(127)
+    compound = h5py.h5t.create(h5py.h5t.COMPOUND, 6)
+    compound.insert(b"weight", 0, bfloat16)
+    compound.insert(b"id", 2, h5py.h5t.STD_I32LE)
+    if h5py.h5t.py_create(compound.dtype).get_size() == compound.dtype.itemsize:
+        pytest.skip("h5py has fixed this, so HDFParser no longer has to check for it")
+
+    filepath = str(tmp_path / "bfloat16.h5")
+    with h5py.File(filepath, "w") as f:
+        create = h5py.h5d.create if holder == "dataset" else h5py.h5a.create
+        create(f.id, b"weights", compound, h5py.h5s.create_simple((2,)))
+    with pytest.raises(ValueError, match=f"{holder} 'weights'"):
+        _parse(f"file://{filepath}")
 
 
 @requires_hdf5plugin

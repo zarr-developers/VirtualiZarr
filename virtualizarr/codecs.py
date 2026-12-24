@@ -50,7 +50,8 @@ def zarr_codec_config_to_v2(num_codec: dict) -> dict:
     """
     # TODO: Special case Blosc codec
     if name := num_codec.get("name", None):
-        return {"id": name, **num_codec["configuration"]}
+        # a codec without parameters may leave out its configuration
+        return {"id": name, **num_codec.get("configuration", {})}
     elif num_codec.get("id", None):
         return num_codec
     else:
