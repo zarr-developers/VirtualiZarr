@@ -1,3 +1,4 @@
+import dataclasses
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,7 +14,10 @@ import zarr
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import LocalStore
 from zarr.codecs import BytesCodec
+from zarr.core.buffer import default_buffer_prototype
+from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding
 from zarr.core.metadata import ArrayV3Metadata
+from zarr.core.sync import sync
 from zarr.dtype import parse_data_type
 from zarr.errors import ContainsGroupError
 
@@ -243,6 +247,47 @@ def test_mode_a_raises_when_an_existing_array_has_different_dimension_names(
 
     with pytest.raises(ValueError, match="with different dimension_names\\."):
         vds.rename({"x": "t"}).vz.to_icechunk(icechunk_filestore, mode="a")
+
+
+@pytest.fixture
+def zarr_source_vds(tmp_path: Path, local_registry) -> xr.Dataset:
+    filepath = str(tmp_path / "source.zarr")
+    xr.Dataset({"foo": ("x", np.arange(4))}).to_zarr(
+        filepath, encoding={"foo": {"chunks": (2,)}}, zarr_format=3, consolidated=False
+    )
+    return open_virtual_dataset(
+        url=f"file://{filepath}", registry=local_registry, parser=ZarrParser()
+    )
+
+
+def test_mode_a_rewrites_same_zarr_source(
+    icechunk_filestore: "IcechunkStore", zarr_source_vds: xr.Dataset
+):
+    zarr_source_vds.vz.to_icechunk(icechunk_filestore)
+    zarr_source_vds.vz.to_icechunk(icechunk_filestore, mode="a")
+
+    with xr.open_zarr(icechunk_filestore, consolidated=False, zarr_format=3) as ds:
+        npt.assert_array_equal(ds["foo"].values, np.arange(4))
+
+
+def test_mode_a_raises_when_an_existing_array_has_dot_chunk_keys(
+    icechunk_filestore: "IcechunkStore", zarr_source_vds: xr.Dataset
+):
+    zarr_source_vds.vz.to_icechunk(icechunk_filestore)
+    stored = zarr.open_array(icechunk_filestore, path="foo").metadata
+    assert isinstance(stored, ArrayV3Metadata)
+    dot_keys = dataclasses.replace(
+        stored, chunk_key_encoding=DefaultChunkKeyEncoding(separator=".")
+    )
+    sync(
+        icechunk_filestore.set(
+            "foo/zarr.json",
+            dot_keys.to_buffer_dict(default_buffer_prototype())["zarr.json"],
+        )
+    )
+
+    with pytest.raises(ValueError, match="with different chunk_key_encoding\\."):
+        zarr_source_vds.vz.to_icechunk(icechunk_filestore, mode="a")
 
 
 def test_set_single_virtual_ref_without_encoding(

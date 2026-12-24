@@ -36,6 +36,9 @@ if TYPE_CHECKING:
 
 ENCODING_KEYS = {"_FillValue", "missing_value", "scale_factor", "add_offset"}
 
+# Icechunk only parses "/"-separated chunk keys, so every array is written with this
+CHUNK_KEY_ENCODING = DefaultChunkKeyEncoding(separator="/")
+
 VALID_MODES = ("w", "w-", "a")
 
 
@@ -584,6 +587,7 @@ def write_virtual_variable_to_icechunk(
             serializer=serializer,
             dimension_names=var.dims,
             fill_value=metadata.fill_value,
+            chunk_key_encoding=CHUNK_KEY_ENCODING,
         )
         existing = group.get(name)
         if isinstance(existing, Array):
@@ -620,7 +624,11 @@ def _check_existing_array_matches(
     # serializes NaN to the string "NaN".
     # TODO: compare the metadata objects directly once zarr>=3.3.0 is the minimum version.
     requested = dataclasses.replace(
-        metadata, attributes={}, dimension_names=tuple(dimension_names)
+        metadata,
+        attributes={},
+        dimension_names=tuple(dimension_names),
+        # ZarrParser keeps "." in the manifest; the written array always uses this
+        chunk_key_encoding=CHUNK_KEY_ENCODING,
     ).to_dict()
     stored = dataclasses.replace(existing.metadata, attributes={}).to_dict()
     differing = sorted(
@@ -715,7 +723,7 @@ async def write_inlined_chunks_as_native(
     uses ``.`` (the ManifestStore's internal convention), so we encode with a
     slash-separated encoding here regardless.
     """
-    encoding = DefaultChunkKeyEncoding(separator="/")
+    encoding = CHUNK_KEY_ENCODING
     prototype = default_buffer_prototype()
     has_offset = any(chunk_index_offsets)
     coros = []
