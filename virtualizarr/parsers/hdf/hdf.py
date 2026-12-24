@@ -150,6 +150,12 @@ def _construct_manifest_array(
     -------
     ManifestArray
     """
+    if dataset.external:
+        # HDF5 would open these files by name, whether or not the registry covers them
+        raise NotImplementedError(
+            f"The values of dataset {dataset.name!r} are in other files, through HDF5's "
+            "external storage, which HDFParser doesn't support."
+        )
     chunks = _chunk_shape(dataset)
     codecs = codecs_from_dataset(dataset)
     attrs = _extract_attrs(

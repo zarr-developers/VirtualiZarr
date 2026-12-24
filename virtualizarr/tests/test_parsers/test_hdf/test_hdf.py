@@ -818,6 +818,34 @@ def test_compound_that_h5py_misreads(tmp_path, holder):
 
 @requires_hdf5plugin
 @requires_imagecodecs
+class TestExternalStorage:
+    @pytest.fixture
+    def external_storage_hdf5_url(self, tmp_path) -> str:
+        """Datasets that HDFParser references or reads, with their values in raw.bin."""
+        (tmp_path / "raw.bin").write_bytes(bytes(range(64)))
+        external = [(str(tmp_path / "raw.bin"), 0, 64)]
+        filepath = str(tmp_path / "external.h5")
+        with h5py.File(filepath, "w") as f:
+            f.create_dataset("numbers/x", (16,), "f4", external=external)
+            compound = np.dtype([("id", "S8"), ("name", h5py.string_dtype())])
+            f.create_dataset("compound/x", (2,), compound, external=external)
+            layout = h5py.VirtualLayout((2,), compound)
+            layout[:] = h5py.VirtualSource(f["compound/x"])
+            f.create_virtual_dataset("virtual/x", layout)
+        return f"file://{filepath}"
+
+    @pytest.mark.parametrize("group", ["numbers", "compound"])
+    def test_dataset(self, external_storage_hdf5_url, group):
+        with pytest.raises(NotImplementedError, match="external storage"):
+            _parse(external_storage_hdf5_url, group=group)
+
+    def test_source_of_virtual_dataset(self, external_storage_hdf5_url):
+        with pytest.raises(NotImplementedError, match="virtual dataset"):
+            _parse(external_storage_hdf5_url, group="virtual")
+
+
+@requires_hdf5plugin
+@requires_imagecodecs
 class TestExtractAttributes:
     def test_root_attribute(self, root_attributes_hdf5_url):
         manifest_store = manifest_store_from_hdf_url(root_attributes_hdf5_url)
