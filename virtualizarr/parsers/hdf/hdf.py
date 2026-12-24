@@ -65,6 +65,11 @@ _LINKS_AND_REFERENCES_HINT = (
     "Object References convention, pass HDFParser(links_and_references=True)."
 )
 
+# How many groups and arrays HDFParser may copy because the group that holds them is
+# linked again. The extra links themselves don't count: a file has to store each of
+# them, so there can't be more than fit in it.
+_MAX_COPIES = 10_000
+
 
 def _add_conventions(attrs: dict, *conventions: dict) -> None:
     """Register conventions in a node's zarr_conventions attribute, each once."""
@@ -314,6 +319,7 @@ def _construct_manifest_group(
     links_and_references: bool = False,
     _squeeze_attributes: bool | None = None,
     _seen: dict | None = None,
+    _copies: list[str] | None = None,
 ) -> ManifestGroup:
     """
     Construct a virtual Group from a HDF dataset.
@@ -322,6 +328,10 @@ def _construct_manifest_group(
     objects with more than one hard link, are recorded in the group's attributes
     following the draft Links and Object References convention, instead of being
     copied.
+
+    Otherwise a group is copied for each link to it, with everything below it. If each
+    group has two links to the next one, every level doubles the number of copies, so
+    this raises a ValueError after ``_MAX_COPIES`` of them.
 
     An attribute that is an array of one element is written as a scalar if the
     file is a netCDF-4 file. That is decided once, for the outermost group, and
@@ -344,10 +354,23 @@ def _construct_manifest_group(
         non_coordinate_dimension_vars = _find_non_coord_dimension_vars(group=g)
         drop_variables = set(drop_variables or ()) | set(non_coordinate_dimension_vars)
         group_name = str(g.name)  # NOTE: this will always include leading "/"
-        # The objects already stored, so that a second hard link to one is a link
+        # The objects already stored, to recognize another link to one
         seen = {} if _seen is None else _seen
-        if links_and_references:
-            seen.setdefault(_object_address(g), group_name)
+        # The names of what is in such groups, which is copied for each extra link
+        copies = [] if _copies is None else _copies
+        address = _object_address(g)
+        if address in seen and not links_and_references:
+            copies.extend(g)
+            # A group inside itself would be copied without end
+            is_circular = PurePosixPath(group_name).is_relative_to(seen[address])
+            if is_circular or len(copies) > _MAX_COPIES:
+                raise ValueError(
+                    f"Group {group_name!r} is another link to {seen[address]!r}. HDFParser "
+                    "copies a group for each link to it, which would make more than "
+                    f"{_MAX_COPIES:,} copies of the groups and arrays in this file. To "
+                    "record the links instead, pass HDFParser(links_and_references=True)."
+                )
+        seen.setdefault(address, group_name)
         arrays = {}
         groups = {}
         links = {}
@@ -378,6 +401,7 @@ def _construct_manifest_group(
                     links_and_references=links_and_references,
                     _squeeze_attributes=squeeze,
                     _seen=seen,
+                    _copies=copies,
                 )
         attributes = _extract_attrs(g, links_and_references, squeeze_attributes=squeeze)
         if links:
