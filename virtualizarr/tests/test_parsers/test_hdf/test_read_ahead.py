@@ -1,7 +1,13 @@
+import struct
+
 import h5py
 import numpy as np
 import pytest
-from obspec_utils.readers import BlockStoreReader
+from obspec_utils.readers import (
+    BlockStoreReader,
+    BufferedStoreReader,
+    EagerStoreReader,
+)
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import LocalStore
 
@@ -19,11 +25,13 @@ class CountingStore:
     def __init__(self):
         self._store = LocalStore()
         self.get_ranges_calls: list[int] = []
+        self.head_calls = 0
 
     def get(self, *args, **kwargs):
         return self._store.get(*args, **kwargs)
 
     def head(self, *args, **kwargs):
+        self.head_calls += 1
         return self._store.head(*args, **kwargs)
 
     def get_ranges(self, path, *, starts, lengths, **kwargs):
@@ -121,16 +129,40 @@ class TestReadAhead:
         # BlockStoreReader asks for one block at a time here; nothing is read ahead
         assert set(counting.get_ranges_calls) == {1}
 
+    def test_no_extra_requests_for_small_file(self, tmp_path):
+        filepath = tmp_path / "small.h5"
+        with h5py.File(filepath, "w") as f:
+            f.create_dataset("small", data=np.arange(10), chunks=(5,))
+        counting = CountingStore()
+        registry = ObjectStoreRegistry({"file://": counting})
+        HDFParser()(url=f"file://{filepath}", registry=registry)
+        assert counting.head_calls == 1
+        assert counting.get_ranges_calls == [1]
+
+    def test_not_used_when_file_is_in_memory(self, written_in_pieces):
+        _, filepath = written_in_pieces
+        counting = CountingStore()
+        registry = ObjectStoreRegistry({"file://": counting})
+        parser = HDFParser(reader_factory=EagerStoreReader)
+        parser(url=f"file://{filepath}", registry=registry)
+        assert counting.get_ranges_calls == []
+
     def test_without_get_ranges(self, written_in_pieces):
         _, filepath = written_in_pieces
 
-        class OnlyGet:
+        class NoGetRanges:
             def get(self, *args, **kwargs):
                 return LocalStore().get(*args, **kwargs)
 
+            def get_range(self, *args, **kwargs):
+                return LocalStore().get_range(*args, **kwargs)
+
+            def head(self, *args, **kwargs):
+                return LocalStore().head(*args, **kwargs)
+
         url = f"file://{filepath}"
-        registry = ObjectStoreRegistry({"file://": OnlyGet()})
-        parser = HDFParser(reader_factory=lambda store, path: open("/" + path, "rb"))
+        registry = ObjectStoreRegistry({"file://": NoGetRanges()})
+        parser = HDFParser(reader_factory=BufferedStoreReader)
         store = parser(url=url, registry=registry)
         assert len(store._group.arrays["one"].manifest._offsets) == 600
 
@@ -155,3 +187,33 @@ def test_parse_ignores_other_nodes():
     assert parse_chunk_index_node(b"TREE" + bytes([0, 0]) + bytes(100), 1000) is None
     assert parse_chunk_index_node(b"SNOD" + bytes(100), 1000) is None
     assert parse_chunk_index_node(b"TREE", 1000) is None
+
+
+def test_repeated_children_are_fetched_once(tmp_path):
+    """Every entry of each node points at the same node, one level down."""
+    node_size, entries, root_level = 512, 8, 4
+
+    def node(level: int, child: int) -> bytes:
+        header = b"TREE" + struct.pack("<BBH", 1, level, entries) + b"\xff" * 16
+        # chunk size, filter mask, chunk offset, element offset, child address
+        body = b"".join(
+            struct.pack("<IIQQQ", 16, 0, 4 * i, 0, child) for i in range(entries)
+        )
+        last_key = struct.pack("<IIQQ", 16, 0, 4 * entries, 0)
+        return (header + body + last_key).ljust(node_size, b"\0")
+
+    superblock = b"\x89HDF\r\n\x1a\n".ljust(node_size, b"\0")
+    nodes = [
+        node(root_level - i, child=(i + 2) * node_size) for i in range(root_level + 1)
+    ]
+    filepath = tmp_path / "repeated.bin"
+    filepath.write_bytes(superblock + b"".join(nodes) + bytes(node_size))
+
+    store = CountingStore()
+    path = str(filepath).lstrip("/")
+    reader = ChunkIndexReadAhead(BlockStoreReader(store, path), store, path)
+    reader.read(8)
+    reader.seek(node_size)
+    reader.read(node_size)
+    # One block for the reader itself, then one node for each level below the root
+    assert store.get_ranges_calls == [1] + [1] * root_level

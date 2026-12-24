@@ -19,6 +19,7 @@ Only version 1 B-trees, which HDF5 writes unless a file is created with
 
 from __future__ import annotations
 
+import io
 from typing import Any
 
 _SIGNATURE = b"TREE"
@@ -28,9 +29,7 @@ _HEADER_SIZE = (
     8 + 2 * _OFFSET_SIZE
 )  # signature, type, level, entries used, two siblings
 _MAX_DIMENSIONS = 32
-# Where a node's addresses are counted from: the start of the file, or the end
-# of a userblock before it, whose size is a power of two from 512 bytes
-_BASE_ADDRESSES = (0, *(512 << i for i in range(16)))
+_SUPERBLOCK_SIGNATURE = b"\x89HDF\r\n\x1a\n"
 
 
 def parse_chunk_index_node(node: bytes, file_size: int) -> tuple[int, list[int]] | None:
@@ -90,7 +89,7 @@ class ChunkIndexReadAhead:
     reader
         The reader h5py would otherwise read the file through.
     store
-        The store the file is in, which must have ``get_ranges`` and ``head``.
+        The store the file is in, which must have ``get_ranges``.
     path
         The path of the file in ``store``.
     """
@@ -100,7 +99,9 @@ class ChunkIndexReadAhead:
         self._store = store
         self._path = path
         self._size: int | None = None
-        self._base: int | None = None  # where node addresses are counted from
+        # Where node addresses are counted from: the superblock, which a
+        # userblock puts after the start of the file
+        self._base: int | None = None
         self._nodes: dict[int, bytes] = {}  # read ahead, by position in the file
         self._done: set[int] = set()  # nodes whose children are read ahead
 
@@ -111,7 +112,10 @@ class ChunkIndexReadAhead:
             self._reader.seek(position + size)
             return node[:size]
         data = self._reader.read(size)
-        if data[:4] == _SIGNATURE and position not in self._done:
+        # h5py finds the superblock before it reads anything else
+        if self._base is None and data[:8] == _SUPERBLOCK_SIGNATURE:
+            self._base = position
+        elif data[:4] == _SIGNATURE and position not in self._done:
             self._read_ahead(position, bytes(data))
         return data
 
@@ -125,54 +129,42 @@ class ChunkIndexReadAhead:
 
     def _file_size(self) -> int:
         if self._size is None:
-            self._size = int(self._store.head(self._path)["size"])
+            # h5py also asks the reader for the size, so this costs no request
+            position = self._reader.tell()
+            self._size = self._reader.seek(0, io.SEEK_END)
+            self._reader.seek(position)
         return self._size
 
     def _read_ahead(self, position: int, node: bytes) -> None:
         """Fetch every node under the one at position, a level at a time."""
         self._done.add(position)
+        if self._base is None:
+            return
         size = len(node)
+        file_size = self._file_size()
+        fetched_bytes = 0
         level = [node]
         while level:
             wanted: list[int] = []
             for parent in level:
-                parsed = parse_chunk_index_node(parent, self._file_size())
+                parsed = parse_chunk_index_node(parent, file_size)
                 if parsed is not None and parsed[0] > 0:  # a leaf's children are chunks
                     wanted += parsed[1]
-            if not wanted:
+            # Each node once, even if a damaged index lists it more than once
+            starts = [
+                start
+                for start in dict.fromkeys(self._base + address for address in wanted)
+                if start < file_size and start not in self._nodes
+            ]
+            lengths = [min(size, file_size - start) for start in starts]
+            fetched_bytes += sum(lengths)
+            # The nodes of a valid index don't overlap, so they fit in the file
+            if not starts or fetched_bytes > file_size:
                 return
-            base = self._find_base(wanted[0], size)
-            if base is None:
-                return
-            starts = [base + a for a in wanted if base + a not in self._nodes]
-            ends = [min(start + size, self._file_size()) for start in starts]
-            fetched = self._store.get_ranges(
-                self._path, starts=starts, lengths=[e - s for s, e in zip(starts, ends)]
-            )
+            fetched = self._store.get_ranges(self._path, starts=starts, lengths=lengths)
             level = []
             for start, data in zip(starts, fetched):
                 data = bytes(data)
                 self._nodes[start] = data
                 self._done.add(start)
                 level.append(data)
-
-    def _find_base(self, address: int, size: int) -> int | None:
-        """
-        Where node addresses are counted from.
-
-        Addresses in an HDF5 file are counted from its superblock, which a
-        userblock puts after the start of the file. Found once, by looking for
-        a node at a child's address counted from each place it could be.
-        """
-        if self._base is None:
-            self._base = -1  # none found, so nothing is read ahead
-            for base in _BASE_ADDRESSES:
-                if base + address + _HEADER_SIZE > self._file_size():
-                    break
-                (head,) = self._store.get_ranges(
-                    self._path, starts=[base + address], lengths=[4]
-                )
-                if bytes(head) == _SIGNATURE:
-                    self._base = base
-                    break
-        return None if self._base < 0 else self._base
