@@ -89,6 +89,9 @@
   Closes [#1183](https://github.com/zarr-developers/VirtualiZarr/issues/1183),
   fixed in [#1185](https://github.com/zarr-developers/VirtualiZarr/pull/1185).
   By [Selman Özleyen](https://github.com/selmanozleyen).
+- Writing to Icechunk with `mode="a"` onto existing scalar arrays, such as grid mapping variables, no longer fails on
+  `dimension_names`.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - `ZarrParser` and `ZippedZarrParser` now find the chunks of Zarr V3 arrays that use the `"v2"` chunk key
   encoding, such as arrays migrated from V2 by zarr-python's `migrate_to_v3`. Their chunk keys were looked for
   under a `c` prefix, so the manifest silently came back empty.

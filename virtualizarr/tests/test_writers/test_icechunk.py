@@ -249,6 +249,22 @@ def test_mode_a_raises_when_an_existing_array_has_different_dimension_names(
         vds.rename({"x": "t"}).vz.to_icechunk(icechunk_filestore, mode="a")
 
 
+def test_mode_a_rewrites_scalar_array(
+    icechunk_filestore: "IcechunkStore", array_v3_metadata
+):
+    manifest = ChunkManifest(
+        {"0": {"path": "file:///foo.nc", "offset": 0, "length": 4}}
+    )
+    metadata = array_v3_metadata(shape=(), chunks=())
+    scalar = ManifestArray(chunkmanifest=manifest, metadata=metadata)
+    vds = xr.Dataset({"foo": ((), scalar)})
+
+    vds.vz.to_icechunk(icechunk_filestore, validate_containers=False)
+    vds.vz.to_icechunk(icechunk_filestore, mode="a", validate_containers=False)
+
+    assert zarr.open_array(icechunk_filestore, path="foo").shape == ()
+
+
 @pytest.fixture
 def zarr_source_vds(tmp_path: Path, local_registry) -> xr.Dataset:
     filepath = str(tmp_path / "source.zarr")
