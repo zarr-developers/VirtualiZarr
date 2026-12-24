@@ -622,7 +622,8 @@ def _dataset_chunk_manifest(
     """
     dsid = dataset.id
     if dataset.chunks is None:
-        if dsid.get_offset() is None:
+        # In a file with a userblock, HDF5 2 gives an offset even if nothing is stored
+        if dsid.get_offset() is None or dsid.get_storage_size() == 0:
             chunk_manifest = ChunkManifest(entries={}, shape=dataset.shape)
         elif dataset.shape == ():
             chunk_manifest = ChunkManifest.from_arrays(

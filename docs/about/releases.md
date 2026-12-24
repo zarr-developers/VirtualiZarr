@@ -8,6 +8,10 @@
 
 ### Bug fixes
 
+- `HDFParser` no longer fails with "Found a zero-length chunk reference" on a file that has a userblock, as MATLAB v7.3
+  files do, and a contiguous dataset that is empty or was never written.
+  By [Ben Dichter](https://github.com/bendichter).
+
 ### Documentation
 
 ### Internal changes
