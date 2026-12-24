@@ -270,3 +270,10 @@ def test_envi_missing_header(tmp_path) -> None:
     parser = ENVIParser()
     with pytest.raises(FileNotFoundError, match="header"):
         parser(dat.as_uri(), registry)
+
+
+@pytest.mark.timeout(10)
+def test_envi_long_header_line_without_equals() -> None:
+    """A line that isn't a field is skipped, in time proportional to its length."""
+    header = "ENVI\nsamples = 5\nnot a field" + " " * 200_000 + "\nlines = 7"
+    assert _parse_envi_header(header) == {"samples": "5", "lines": "7"}
