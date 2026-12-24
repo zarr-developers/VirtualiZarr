@@ -72,6 +72,10 @@
   that file were silently treated as missing. References with missing chunks can now also be opened when both pandas 3 and
   `pyarrow` are installed.
   By [Tom Nicholas](https://github.com/TomNicholas).
+- `HDFParser` can now open HDF5 files in which a dimension scale was never saved, which failed with *"Unspecified error in
+  H5DSiterate_scales"* ([h5py/h5py#2412](https://github.com/h5py/h5py/issues/2412)). Such a dimension gets a
+  `phony_dim_N` name, like one without a scale.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Slicing an uncompressed virtual array within a single chunk now trims inlined chunks to the selected
   rows, as it already did for virtual chunk references. Previously the inlined chunk kept all of its
   bytes, so reading the sliced array failed with *"cannot reshape array"*.
@@ -99,6 +103,11 @@
   chunks can't be decoded.
   Closes [#770](https://github.com/zarr-developers/VirtualiZarr/issues/770).
   By [maoji-y](https://github.com/maoji-y).
+- `HDFParser` now checks the size of each stored chunk before it reads strings, object references or compound values
+  from it, and raises a `ValueError` if the size is wrong. HDF5 only checks this itself from version 2.2.0, and h5py's
+  wheels include an older one. Compound values with strings or references can no longer be read from an HDF5 virtual
+  dataset, because its chunks belong to other datasets.
+  By [Tom Nicholas](https://github.com/TomNicholas).
 - Fixed the type hints of `vds.vz.to_kerchunk`, so that type checkers accept `to_kerchunk(format="dict")` without a
   `filepath`. Type checking also passes with xarray 2026.12.0 again.
   By [Tom Nicholas](https://github.com/TomNicholas).
