@@ -25,8 +25,8 @@ from virtualizarr.manifests import (
 )
 from virtualizarr.manifests.manifest import INLINED_CHUNK_PATH
 from virtualizarr.manifests.utils import create_v3_array_metadata
+from virtualizarr.parsers.hdf._read_ahead import ChunkIndexReadAhead
 from virtualizarr.parsers.hdf.filters import codecs_from_dataset
-from virtualizarr.parsers.hdf.read_ahead import ChunkIndexReadAhead
 from virtualizarr.parsers.typing import ReaderFactory
 from virtualizarr.parsers.utils import encode_cf_fill_value
 from virtualizarr.types import ChunkKey
@@ -517,7 +517,6 @@ class HDFParser:
         request as h5py walks it. On an object store this makes files whose
         datasets have many chunks much faster to parse, and it doesn't change
         the result. Used when the store has ``get_ranges`` and ``head``.
-        See [ChunkIndexReadAhead][virtualizarr.parsers.hdf.read_ahead.ChunkIndexReadAhead].
     """
 
     def __init__(

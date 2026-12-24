@@ -7,8 +7,7 @@ store each one costs a request, made one after the other. For a dataset with
 thousands of chunks that is hundreds of requests in a row, and parsing the
 file takes as long as their round trips.
 
-[ChunkIndexReadAhead][virtualizarr.parsers.hdf.read_ahead.ChunkIndexReadAhead]
-wraps the reader h5py reads the file through. When h5py reads the root of a
+``ChunkIndexReadAhead`` wraps the reader h5py reads the file through. When h5py reads the root of a
 chunk index, the wrapper fetches the rest of the index a level at a time, all
 the nodes of a level in one call to the store's ``get_ranges``, and answers
 h5py's reads of those nodes from memory. h5py still walks the index itself,

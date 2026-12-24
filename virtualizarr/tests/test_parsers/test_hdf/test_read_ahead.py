@@ -6,7 +6,7 @@ from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import LocalStore
 
 from virtualizarr.parsers import HDFParser
-from virtualizarr.parsers.hdf.read_ahead import (
+from virtualizarr.parsers.hdf._read_ahead import (
     ChunkIndexReadAhead,
     parse_chunk_index_node,
 )
