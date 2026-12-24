@@ -127,6 +127,8 @@ class _VirtualiZarrDatasetAccessor:
             slices, indicating the region of existing zarr array(s) in which to write
             this dataset's data.
 
+            The existing group's attributes are kept, and this dataset's attributes are ignored.
+
             See ``xarray.Dataset.to_zarr`` documentation for details.
         validate_containers
             If ``True``, raise if any virtual chunks have a refer to locations that don't
