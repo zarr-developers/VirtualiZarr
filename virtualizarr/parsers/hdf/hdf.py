@@ -97,6 +97,22 @@ def _get_fill_value(dataset: H5Dataset):
         return raw
 
 
+def _check_h5py_type(dtype: np.dtype, name: str) -> None:
+    """
+    Raise a ValueError for a compound type that h5py doesn't read correctly.
+
+    h5py gives a compound type overlapping fields if NumPy has no type of the same size
+    for one of its members, such as a bfloat16. Reading it then needs more space than
+    the array has.
+    """
+    # TODO Remove once h5py has released https://github.com/h5py/h5py/pull/3041
+    if h5py.h5t.py_create(dtype).get_size() != dtype.itemsize:
+        raise ValueError(
+            f"The HDF5 {name} has a compound type with a member that NumPy has no "
+            f"equivalent type for, so h5py can't read it correctly: {dtype}"
+        )
+
+
 def _construct_manifest_array(
     filepath: str,
     dataset: H5Dataset,
@@ -126,6 +142,7 @@ def _construct_manifest_array(
     codecs = codecs_from_dataset(dataset)
     attrs = _extract_attrs(dataset, links_and_references)
     dtype = dataset.dtype
+    _check_h5py_type(dtype, name=f"dataset {posixpath.basename(dataset.name)!r}")
 
     # HDF5 variable-length strings use numpy object dtype, which zarr v3 cannot
     # resolve automatically. Map to StringDType which zarr maps to VariableLengthUTF8.
@@ -962,9 +979,11 @@ def _extract_attrs(h5obj: H5Dataset | H5Group, links_and_references: bool = Fals
     attrs = {}
     path = _reference_path(h5obj) if links_and_references else None
 
-    for n, v in h5obj.attrs.items():
+    for n in h5obj.attrs:
         if n in _HIDDEN_ATTRS:
             continue
+        _check_h5py_type(h5obj.attrs.get_id(n).dtype, name=f"attribute {n!r}")
+        v = h5obj.attrs[n]
         if path is not None:
             if isinstance(v, h5py.Reference) and not isinstance(
                 v, h5py.RegionReference
