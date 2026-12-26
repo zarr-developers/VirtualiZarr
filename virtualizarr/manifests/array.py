@@ -75,15 +75,51 @@ class ManifestArray:
                 ChunkKeySeparator,
                 getattr(_metadata.chunk_key_encoding, "separator", "."),
             )
-            _chunkmanifest = ChunkManifest(entries=chunkmanifest, separator=separator)
+            if _metadata.shape == ():
+                if len(chunkmanifest) > 1:
+                    raise ValueError(
+                        "A scalar ManifestArray can have at most one chunk entry, "
+                        f"got {len(chunkmanifest)}."
+                    )
+                entries = chunkmanifest
+                if chunkmanifest:
+                    only_key = next(iter(chunkmanifest))
+                    if only_key not in ("0", "c", ""):
+                        raise ValueError(
+                            f"Invalid chunk key {only_key!r} for a scalar ManifestArray; "
+                            "expected 'c', '0', or ''."
+                        )
+                    if only_key == "":
+                        entries = {"0": chunkmanifest[""]}
+                _chunkmanifest = ChunkManifest(
+                    entries=entries, shape=(), separator=separator
+                )
+            elif not chunkmanifest:
+                chunk_grid_shape = determine_chunk_grid_shape(
+                    _metadata.shape, utils.manifest_chunk_shape(_metadata)
+                )
+                _chunkmanifest = ChunkManifest(
+                    entries=chunkmanifest,
+                    shape=chunk_grid_shape,
+                    separator=separator,
+                )
+            else:
+                _chunkmanifest = ChunkManifest(
+                    entries=chunkmanifest, separator=separator
+                )
         else:
             raise TypeError(
                 f"chunkmanifest arg must be of type ChunkManifest or dict, but got type {type(chunkmanifest)}"
             )
 
-        # TODO check that the metadata shape and chunkmanifest shape are consistent with one another
-        # TODO also cover the special case of scalar arrays
-
+        if _chunkmanifest.ndim_chunk_grid != len(_metadata.shape):
+            raise ValueError(
+                f"ManifestArray metadata has {len(_metadata.shape)} dimensions "
+                f"(shape={_metadata.shape}), but chunkmanifest has "
+                f"{_chunkmanifest.ndim_chunk_grid} dimensions "
+                f"(shape_chunk_grid={_chunkmanifest.shape_chunk_grid})."
+            )
+            
         self._metadata = _metadata
         self._manifest = _chunkmanifest
 
