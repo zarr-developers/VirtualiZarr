@@ -540,7 +540,9 @@ def manifest_array(array_v3_metadata):
         entries = _generate_chunk_entries(
             shape, chunks, data_type.itemsize, _entry_from_chunk_key
         )
-        chunkmanifest = ChunkManifest(entries=entries)
+        chunkmanifest = ChunkManifest(
+            entries=entries, shape=() if shape == () else None
+        )
         return ManifestArray(chunkmanifest=chunkmanifest, metadata=metadata)
 
     return _manifest_array
