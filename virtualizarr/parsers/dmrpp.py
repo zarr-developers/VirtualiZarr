@@ -477,10 +477,7 @@ class DMRParser:
             fill_value = self._get_attrib(chunks_tag, "fillValue")
             if fill_value is not None:
                 array_fill_value = np.array(fill_value).astype(dtype)[()]
-            if chunks_shape:
-                chunkmanifest = self._parse_chunks(chunks_tag, chunks_shape)
-            else:
-                chunkmanifest = ChunkManifest(entries={}, shape=array_fill_value.shape)
+            chunkmanifest = self._parse_chunks(chunks_tag, chunks_shape)
             # Filters
             codecs = self._parse_filters(chunks_tag, dtype)
 
@@ -632,7 +629,7 @@ class DMRParser:
         for chunk_tag in chunks_tag.iterfind("dmrpp:chunk", self._NS):
             chunk_num = default_num
             chunk_position = self._get_attrib(chunk_tag, "chunkPositionInArray")
-            if chunk_position is not None:
+            if chunk_position is not None and chunks_shape:
                 # "[0,1023,10235]" -> ["0","1023","10235"]
                 chunk_pos = chunk_position[1:-1].split(",")
                 # [0,1023,10235] // [1, 1023, 2047] -> [0,1,5]
@@ -650,4 +647,5 @@ class DMRParser:
                     "offset": int(offset),
                     "length": int(n_bytes),
                 }
-        return ChunkManifest(entries=chunkmanifest)
+        shape = () if chunks_shape == () else None
+        return ChunkManifest(entries=chunkmanifest, shape=shape)
