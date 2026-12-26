@@ -119,7 +119,7 @@ class ManifestArray:
                 f"{_chunkmanifest.ndim_chunk_grid} dimensions "
                 f"(shape_chunk_grid={_chunkmanifest.shape_chunk_grid})."
             )
-            
+
         self._metadata = _metadata
         self._manifest = _chunkmanifest
 
