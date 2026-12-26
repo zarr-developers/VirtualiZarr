@@ -304,7 +304,7 @@ def variable_to_kerchunk_arr_refs(
                 )
                 ref_key = marr.metadata.encode_chunk_key(indices)
             else:
-                ref_key = str(chunk_key)
+                ref_key = str(chunk_key) if marr.ndim else "0"
             if "data" in entry:
                 # Inlined chunk: emit as kerchunk's `base64:<b64>` form.
                 arr_refs[ref_key] = (
