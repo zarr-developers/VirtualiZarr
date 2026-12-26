@@ -812,3 +812,15 @@ def test_warn_if_no_virtual_vars():
     non_virtual_ds = xr.Dataset({"foo": ("x", [10, 20, 30]), "x": ("x", [1, 2, 3])})
     with pytest.warns(UserWarning, match="non-virtual"):
         non_virtual_ds.vz.to_kerchunk()
+
+
+@pytest.mark.parametrize(
+    "zarr_format, expected_key",
+    [(2, "s/0"), (3, "s/c")],
+)
+def test_kerchunk_refs_scalar_manifest_array(manifest_array, zarr_format, expected_key):
+    marr = manifest_array(shape=(), chunks=())
+    vds = xr.Dataset({"s": xr.Variable(dims=(), data=marr)})
+    refs = vds.vz.to_kerchunk(format="dict", zarr_format=zarr_format)
+    assert expected_key in refs["refs"]
+    assert refs["refs"][expected_key] == ["/foo.0.nc", 0, 4]

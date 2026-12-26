@@ -1038,6 +1038,7 @@ def test_concat_zero_dimensional_var(manifest_array):
     vds2 = xr.Dataset({"a": marr})
     result = xr.concat([vds1, vds2], dim="time", coords="minimal", compat="override")
     assert result["a"].sizes == {"time": 2}
+    assert result["a"].data.manifest.shape_chunk_grid == (2,)
 
 
 def test_to_xarray_scalar_no_dimension_names(array_v3_metadata):

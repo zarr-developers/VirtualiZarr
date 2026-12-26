@@ -998,7 +998,7 @@ def test_parse_dict_via_memorystore(array_v3_metadata):
     )
     manifest = ChunkManifest(
         {
-            "0": {"path": "/test1.nc", "offset": 6144, "length": 48},
+            "0.0": {"path": "/test1.nc", "offset": 6144, "length": 48},
         }
     )
     expected_marr = ManifestArray(

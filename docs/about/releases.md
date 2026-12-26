@@ -8,6 +8,12 @@
 
 ### Bug fixes
 
+- `ManifestArray` now validates that `ChunkManifest.ndim_chunk_grid` matches the metadata rank and builds 0D
+  `ChunkManifest` instances when given a dict for scalar arrays, `DMRParser._parse_chunks` returns a 0D
+  `ChunkManifest` for scalar chunk shapes, and the Kerchunk v2 writer emits `"0"` for scalar chunk keys
+  ([#772](https://github.com/zarr-developers/VirtualiZarr/issues/772)).
+  By [Sheng-Wei Peng](https://github.com/shengwei-peng).
+
 ### Documentation
 
 ### Internal changes

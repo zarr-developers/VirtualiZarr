@@ -767,3 +767,55 @@ def test_dmrpp_missing_attrib_validation(dmrpp_xml_with_missing_attrib):
     # Verify manifest store was still created (parser continues despite issues)
     assert manifest_store is not None
     assert manifest_store._group is not None
+
+
+def test_dmrpp_parse_chunks_scalar_shape():
+    """Parsing chunks for a scalar array produces a 0D ChunkManifest."""
+    xml_str = """<?xml version="1.0" encoding="ISO-8859-1"?>
+    <Dataset xmlns="http://xml.opendap.org/ns/DAP/4.0#"
+             xmlns:dmrpp="http://xml.opendap.org/dap/dmrpp/1.0.0#"
+             name="scalar.nc"
+             dmrpp:href="file:///scalar.nc">
+        <Int32 name="s">
+            <dmrpp:chunks>
+                <dmrpp:chunk offset="100" nBytes="4"/>
+            </dmrpp:chunks>
+        </Int32>
+    </Dataset>
+    """
+    parser = dmrparser(xml_str, filepath="file:///scalar.nc")
+    chunks_tag = parser.root.find(".//dmrpp:chunks", parser._NS)
+    assert chunks_tag is not None
+    manifest = parser._parse_chunks(chunks_tag, chunks_shape=())
+    assert manifest.shape_chunk_grid == ()
+    assert manifest.ndim_chunk_grid == 0
+
+    var_tag = parser.root.find(".//dap:Int32", parser._NS)
+    assert var_tag is not None
+    marr = parser._parse_variable(var_tag)
+    assert marr.shape == ()
+    assert marr.manifest.shape_chunk_grid == ()
+    assert marr.manifest.dict() == {
+        "": {"path": "file:///scalar.nc", "offset": 100, "length": 4}
+    }
+
+
+def test_dmrpp_parse_chunks_scalar_empty():
+    """Parsing an empty chunks tag for a scalar array produces a 0D ChunkManifest."""
+    xml_str = """<?xml version="1.0" encoding="ISO-8859-1"?>
+    <Dataset xmlns="http://xml.opendap.org/ns/DAP/4.0#"
+             xmlns:dmrpp="http://xml.opendap.org/dap/dmrpp/1.0.0#"
+             name="scalar.nc"
+             dmrpp:href="file:///scalar.nc">
+        <Int32 name="s">
+            <dmrpp:chunks fillValue="-999"/>
+        </Int32>
+    </Dataset>
+    """
+    parser = dmrparser(xml_str, filepath="file:///scalar.nc")
+    chunks_tag = parser.root.find(".//dmrpp:chunks", parser._NS)
+    assert chunks_tag is not None
+    manifest = parser._parse_chunks(chunks_tag, chunks_shape=())
+    assert manifest.shape_chunk_grid == ()
+    assert manifest.ndim_chunk_grid == 0
+    assert manifest.dict() == {}

@@ -64,6 +64,86 @@ class TestInit:
         assert marr.size == 5 * 2 * 20
         assert marr.ndim == 3
 
+    @pytest.mark.parametrize("key", ["0", "c", ""])
+    def test_scalar_from_dict(self, array_v3_metadata, key):
+        metadata = array_v3_metadata(shape=(), chunks=())
+        marr = ManifestArray(
+            metadata=metadata,
+            chunkmanifest={
+                key: {"path": "s3://bucket/foo.nc", "offset": 0, "length": 4}
+            },
+        )
+        assert marr.shape == ()
+        assert marr.ndim == 0
+        assert marr.manifest.shape_chunk_grid == ()
+        assert marr.manifest.ndim_chunk_grid == 0
+        # Roundtrip via manifest.dict() (which uses "" for 0D manifests)
+        roundtripped = ManifestArray(
+            metadata=marr.metadata, chunkmanifest=marr.manifest.dict()
+        )
+        assert roundtripped.manifest == marr.manifest
+        assert roundtripped.manifest.shape_chunk_grid == ()
+
+    def test_scalar_from_empty_dict(self, array_v3_metadata):
+        metadata = array_v3_metadata(shape=(), chunks=())
+        marr = ManifestArray(metadata=metadata, chunkmanifest={})
+        assert marr.shape == ()
+        assert marr.manifest.shape_chunk_grid == ()
+        assert marr.manifest.dict() == {}
+
+    def test_scalar_expand_dims_and_stack(self, manifest_array):
+        marr = manifest_array(shape=(), chunks=())
+        expanded = np.expand_dims(marr, axis=0)
+        assert expanded.shape == (1,)
+        assert expanded.manifest.shape_chunk_grid == (1,)
+        stacked = np.stack([marr, marr], axis=0)
+        assert stacked.shape == (2,)
+        assert stacked.manifest.shape_chunk_grid == (2,)
+
+    def test_non_scalar_from_empty_dict(self, array_v3_metadata):
+        metadata = array_v3_metadata(shape=(5, 2, 20), chunks=(5, 1, 10))
+        marr = ManifestArray(metadata=metadata, chunkmanifest={})
+        assert marr.shape == (5, 2, 20)
+        assert marr.manifest.shape_chunk_grid == (1, 2, 2)
+
+    def test_scalar_rejects_1d_chunkmanifest(self, array_v3_metadata):
+        metadata = array_v3_metadata(shape=(), chunks=())
+        manifest_1d = ChunkManifest(
+            entries={"0": {"path": "s3://bucket/foo.nc", "offset": 0, "length": 4}}
+        )
+        assert manifest_1d.shape_chunk_grid == (1,)
+        with pytest.raises(ValueError, match="dimensions"):
+            ManifestArray(metadata=metadata, chunkmanifest=manifest_1d)
+
+    def test_scalar_rejects_multiple_dict_entries(self, array_v3_metadata):
+        metadata = array_v3_metadata(shape=(), chunks=())
+        with pytest.raises(ValueError, match="at most one"):
+            ManifestArray(
+                metadata=metadata,
+                chunkmanifest={
+                    "0": {"path": "s3://bucket/foo.nc", "offset": 0, "length": 4},
+                    "1": {"path": "s3://bucket/foo.nc", "offset": 4, "length": 4},
+                },
+            )
+
+    def test_scalar_rejects_multidim_dict_key(self, array_v3_metadata):
+        metadata = array_v3_metadata(shape=(), chunks=())
+        with pytest.raises(ValueError, match="scalar"):
+            ManifestArray(
+                metadata=metadata,
+                chunkmanifest={
+                    "0/0": {"path": "s3://bucket/foo.nc", "offset": 0, "length": 4}
+                },
+            )
+
+    def test_ndim_mismatch_raises(self, array_v3_metadata):
+        metadata = array_v3_metadata(shape=(2, 3), chunks=(2, 3))
+        manifest_1d = ChunkManifest(
+            entries={"0": {"path": "s3://bucket/foo.nc", "offset": 0, "length": 24}}
+        )
+        with pytest.raises(ValueError, match="dimensions"):
+            ManifestArray(metadata=metadata, chunkmanifest=manifest_1d)
+
 
 class TestNotChunkedArray:
     # Regression tests for the class of "Could not find a Chunk Manager"
@@ -179,7 +259,7 @@ class TestEquals:
     def test_equals_nan_fill_value(self, array_v3_metadata):
         # regression test for https://github.com/zarr-developers/VirtualiZarr/issues/501
         chunks_dict = {
-            "0.0.0": {"path": "s3://bucket/foo.nc", "offset": 100, "length": 100},
+            "0": {"path": "s3://bucket/foo.nc", "offset": 100, "length": 100},
         }
         manifest = ChunkManifest(entries=chunks_dict)
         metadata1 = array_v3_metadata(
@@ -260,8 +340,9 @@ class TestBroadcast:
         marr = manifest_array(shape=(), chunks=())
         assert marr.shape == ()
         assert marr.metadata.chunks == ()
+        assert marr.manifest.shape_chunk_grid == ()
         assert marr.manifest.dict() == {
-            "0": {"path": "file:///foo.0.nc", "offset": 0, "length": 4},
+            "": {"path": "file:///foo.0.nc", "offset": 0, "length": 4},
         }
 
         expanded = np.broadcast_to(marr, shape=(1,))
