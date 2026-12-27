@@ -134,6 +134,28 @@ def multiple_dimension_scales_hdf5_url(tmpdir):
 
 
 @pytest.fixture
+def unsaved_dimension_scale_hdf5_url(tmpdir):
+    filepath = f"{tmpdir}/unsaved_dimension_scale.nc"
+    with open_hdf5(filepath, "w") as f:
+        f.create_dataset(name="data", data=[1, 2])
+        # HDF5 discards a dataset without a name when the file is closed
+        scale = f.create_dataset(name=None, data=[0, 1])
+        scale.make_scale("x")
+        f["data"].dims[0].attach_scale(scale)
+    return f"file://{filepath}"
+
+
+@pytest.fixture
+def image_hdf5_url(tmpdir):
+    filepath = f"{tmpdir}/image.nc"
+    with open_hdf5(filepath, "w") as f:
+        f.create_dataset(name="data", data=[1, 2])
+        # Dimension scales have this attribute too, but with the value DIMENSION_SCALE
+        f["data"].attrs["CLASS"] = np.bytes_("IMAGE")
+    return f"file://{filepath}"
+
+
+@pytest.fixture
 def chunked_dimensions_netcdf4_url(tmpdir):
     filepath = f"{tmpdir}/chunks_dimension.nc"
     with open_hdf5(filepath, "w") as f:

@@ -1,4 +1,3 @@
-import re
 from pathlib import Path
 from typing import Any
 
@@ -78,8 +77,6 @@ PASSTHROUGH_ATTR_KEYS = (
     "sun elevation",
 )
 
-_HEADER_LINE_RE = re.compile(r"^(?P<key>[^=]+?)\s*=\s*(?P<value>.*)$")
-
 
 def _parse_envi_header(text: str) -> dict[str, str]:
     """Parse an ENVI ``.hdr`` file's contents into a dict of lowercase key -> raw value string."""
@@ -102,13 +99,13 @@ def _parse_envi_header(text: str) -> dict[str, str]:
             i += 1
             continue
 
-        match = _HEADER_LINE_RE.match(line)
-        if match is None:
+        key, equals, value = line.partition("=")
+        if not (key and equals):
             i += 1
             continue
 
-        key = match.group("key").strip().lower()
-        value = match.group("value").strip()
+        key = key.strip().lower()
+        value = value.strip()
 
         # values wrapped in {...} may span multiple lines
         if value.startswith("{") and not value.rstrip().endswith("}"):

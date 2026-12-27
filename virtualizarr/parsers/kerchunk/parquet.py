@@ -1,29 +1,22 @@
-from __future__ import annotations
-
 import io
+import itertools
+import json
+import math
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import Any
 
+import obstore
 from obspec_utils.registry import ObjectStoreRegistry
 
 from virtualizarr.manifests import ManifestStore
+from virtualizarr.manifests.manifest import validate_and_normalize_path_to_uri
 from virtualizarr.parsers.kerchunk.translator import manifestgroup_from_kerchunk_refs
+from virtualizarr.parsers.zarr.common import join_url
 from virtualizarr.types.kerchunk import (
     KerchunkStoreRefs,
 )
-
-if TYPE_CHECKING:
-    from typing import TypeAlias
-
-    import fsspec
-    import fsspec.core
-    import fsspec.spec
-
-    # See pangeo_forge_recipes.storage
-    OpenFileType: TypeAlias = (
-        fsspec.core.OpenFile | fsspec.spec.AbstractBufferedFile | io.IOBase
-    )
+from virtualizarr.utils import ceildiv, determine_chunk_grid_shape, soft_import
 
 
 class KerchunkParquetParser:
@@ -37,8 +30,6 @@ class KerchunkParquetParser:
         The qualifier to be used for chunk references containing relative paths.
     skip_variables
         Variables in the Kerchunk Parquet references that will be ignored when creating the ManifestStore.
-    reader_options
-        Configuration options used internally for the fsspec backend.
     """
 
     def __init__(
@@ -46,12 +37,10 @@ class KerchunkParquetParser:
         group: str | None = None,
         fs_root: str | None = None,
         skip_variables: Iterable[str] | None = None,
-        reader_options: dict | None = None,
     ):
         self.group = group
         self.fs_root = fs_root
         self.skip_variables = skip_variables
-        self.reader_options = reader_options
 
     def __call__(
         self,
@@ -75,73 +64,86 @@ class KerchunkParquetParser:
             A ManifestStore which provides a Zarr representation based on the parsed Kerchunk Parquet directory.
         """
 
-        # The kerchunk .parquet storage format isn't actually a parquet, but a
-        # directory that contains named parquets for each group/variable.
-        fs = _FsspecFSFromFilepath(url, self.reader_options)
-        from fsspec.implementations.reference import LazyReferenceMapper
-
-        lrm = LazyReferenceMapper(url, fs.fs)
-
-        # build reference dict from KV pairs in LazyReferenceMapper
-        # is there a better / more performant way to extract this?
-        array_refs = {k: lrm[k] for k in lrm.keys()}
-        full_reference = {"refs": array_refs}
-        refs = KerchunkStoreRefs(full_reference)
+        uri = validate_and_normalize_path_to_uri(url, fs_root=Path.cwd().as_uri())
+        refs = KerchunkStoreRefs({"refs": _read_references(registry, uri)})
 
         manifestgroup = manifestgroup_from_kerchunk_refs(
             refs,
             group=self.group,
             fs_root=self.fs_root,
             skip_variables=self.skip_variables,
+            registry=registry,
         )
 
         return ManifestStore(group=manifestgroup, registry=registry)
 
 
-@dataclass
-class _FsspecFSFromFilepath:
-    """Class to create fsspec Filesystem from input filepath.
-
-    Attributes
-    ----------
-    filepath
-        Input filepath
-    reader_options
-        dict containing kwargs to pass to file opener, by default {}
-    fs
-        The fsspec filesystem object, created in the `__post_init__` method.
-
+def _read_references(registry: ObjectStoreRegistry, url: str) -> dict[str, Any]:
     """
+    Read every reference in a Kerchunk Parquet directory.
 
-    filepath: str
-    reader_options: dict | None = field(default_factory=dict)
-    fs: fsspec.AbstractFileSystem = field(init=False)
+    The kerchunk .parquet storage format isn't actually a parquet, but a directory. It
+    holds the Zarr metadata of the whole store in a `.zmetadata` JSON file, and the
+    references to each array's chunks in a numbered series of parquets. Each parquet has
+    a row for each of the next `record_size` chunks, in C order.
+    """
+    contents = json.loads(_read_file(registry, join_url(url, ".zmetadata")))
+    metadata, record_size = contents["metadata"], contents["record_size"]
 
-    def open_file(self) -> OpenFileType:
-        """Calls `open` on `fsspec.Filesystem` instantiation using `self.filepath` as an input.
+    refs: dict[str, Any] = {key: json.dumps(value) for key, value in metadata.items()}
+    for key, zarray in metadata.items():
+        if not key.endswith("/.zarray"):
+            continue
+        array_path = key.removesuffix("/.zarray")
 
-        Returns
-        -------
-        OpenFileType
-            file opened with fsspec
-        """
-        return self.fs.open(self.filepath)
+        # the only chunk of a scalar array has the key "0"
+        chunk_grid_shape = determine_chunk_grid_shape(
+            zarray["shape"], zarray["chunks"]
+        ) or (1,)
+        chunk_indices = itertools.product(*map(range, chunk_grid_shape))
 
-    def read_bytes(self, bytes: int) -> bytes:
-        with self.open_file() as of:
-            return of.read(bytes)
+        for n in range(ceildiv(math.prod(chunk_grid_shape), record_size)):
+            indices = list(itertools.islice(chunk_indices, record_size))
+            rows = _read_parquet(registry, join_url(url, f"{array_path}/refs.{n}.parq"))
+            # the last parquet is padded with empty rows, which zip ignores
+            for index, (path, offset, size, inlined) in zip(indices, rows):
+                chunk_key = f"{array_path}/{'.'.join(map(str, index))}"
+                if inlined is not None:
+                    refs[chunk_key] = inlined
+                elif path is not None:
+                    # an offset and size of zero refer to the whole file
+                    whole_file = offset == size == 0
+                    refs[chunk_key] = [path] if whole_file else [path, offset, size]
 
-    def get_mapper(self):
-        """Returns a mapper for use with Zarr"""
-        return self.fs.get_mapper(self.filepath)
+    return refs
 
-    def __post_init__(self) -> None:
-        """Initialize the fsspec filesystem object"""
-        import fsspec
-        from upath import UPath
 
-        upath = UPath(self.filepath)
-        self.reader_options = self.reader_options or {}
-        storage_options = self.reader_options.get("storage_options", {})
+def _read_parquet(registry: ObjectStoreRegistry, url: str) -> list[tuple]:
+    """Read one parquet of references, as (path, offset, size, inlined data) rows."""
+    try:
+        contents = _read_file(registry, url)
+    except (FileNotFoundError, obstore.exceptions.NotFoundError):
+        # a parquet is only written if at least one of its chunks exists
+        return []
 
-        self.fs = fsspec.filesystem(upath.protocol, **storage_options)
+    arro3_io = soft_import("arro3.io", "reading Kerchunk Parquet references")
+    try:
+        table = arro3_io.read_parquet(io.BytesIO(contents)).read_all()
+        columns = [
+            table[name].to_pylist()
+            if name in table.column_names
+            else [None] * table.num_rows
+            for name in ("path", "offset", "size", "raw")
+        ]
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as e:
+        # arro3 panics on some damaged files, and a panic isn't an Exception
+        raise ValueError(f"{url} is not a valid Parquet file") from e
+
+    return list(zip(*columns))
+
+
+def _read_file(registry: ObjectStoreRegistry, url: str) -> bytes:
+    store, path_in_store = registry.resolve(url)
+    return bytes(store.get(path_in_store).buffer())

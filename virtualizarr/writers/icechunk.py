@@ -36,6 +36,9 @@ if TYPE_CHECKING:
 
 ENCODING_KEYS = {"_FillValue", "missing_value", "scale_factor", "add_offset"}
 
+# Icechunk only parses "/"-separated chunk keys, so every array is written with this
+CHUNK_KEY_ENCODING = DefaultChunkKeyEncoding(separator="/")
+
 VALID_MODES = ("w", "w-", "a")
 
 
@@ -106,6 +109,8 @@ def virtual_dataset_to_icechunk(
         Optional mapping from dimension names to either a) ``"auto"``, or b) integer
         slices, indicating the region of existing zarr array(s) in which to write
         this dataset's data.
+
+        The existing group's attributes are kept, and this dataset's attributes are ignored.
 
         See ``xarray.Dataset.to_zarr`` documentation for details.
     validate_containers
@@ -399,9 +404,13 @@ def write_virtual_dataset_to_icechunk_group(
             last_updated_at=last_updated_at,
         )
 
-    # finish by writing group-level attributes
-    # note: group attributes must be set after writing individual variables else it gets overwritten
-    update_attributes(group, vds.attrs, coords=vds.coords)
+    # A region write opens an existing group, so preserve that group's existing
+    # attributes instead of overwriting them with the incoming slice's attrs
+    # (matching xarray's Dataset.to_zarr(region=...) behaviour).
+    if region is None:
+        # finish by writing group-level attributes
+        # note: group attributes must be set after writing individual variables else it gets overwritten
+        update_attributes(group, vds.attrs, coords=vds.coords)
 
 
 def update_attributes(
@@ -584,6 +593,7 @@ def write_virtual_variable_to_icechunk(
             serializer=serializer,
             dimension_names=var.dims,
             fill_value=metadata.fill_value,
+            chunk_key_encoding=CHUNK_KEY_ENCODING,
         )
         existing = group.get(name)
         if isinstance(existing, Array):
@@ -620,7 +630,12 @@ def _check_existing_array_matches(
     # serializes NaN to the string "NaN".
     # TODO: compare the metadata objects directly once zarr>=3.3.0 is the minimum version.
     requested = dataclasses.replace(
-        metadata, attributes={}, dimension_names=tuple(dimension_names)
+        metadata,
+        attributes={},
+        # zarr stores the empty dimension names of a scalar array as None
+        dimension_names=tuple(dimension_names) or None,
+        # ZarrParser keeps "." in the manifest; the written array always uses this
+        chunk_key_encoding=CHUNK_KEY_ENCODING,
     ).to_dict()
     stored = dataclasses.replace(existing.metadata, attributes={}).to_dict()
     differing = sorted(
@@ -715,7 +730,7 @@ async def write_inlined_chunks_as_native(
     uses ``.`` (the ManifestStore's internal convention), so we encode with a
     slash-separated encoding here regardless.
     """
-    encoding = DefaultChunkKeyEncoding(separator="/")
+    encoding = CHUNK_KEY_ENCODING
     prototype = default_buffer_prototype()
     has_offset = any(chunk_index_offsets)
     coros = []

@@ -186,10 +186,9 @@ def stack(
     arr_shapes = [arr.shape for arr in arrays]
     check_same_shapes(arr_shapes)
 
-    # Ensure we handle axis being passed as a negative integer
+    # The inserted axis is numbered in the output, not in the input.
     first_arr = arrays[0]
-    if axis < 0:
-        axis = axis % first_arr.ndim
+    axis = _normalize_axis(axis, first_arr.ndim + 1)
 
     # find what new array shape must be
     length_along_new_stacked_axis = len(arrays)
