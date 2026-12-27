@@ -252,11 +252,7 @@ class TestDatasetToManifestArray:
         repo = icechunk.Repository.create(
             storage=icechunk.Storage.new_in_memory(),
             config=config,
-            authorize_virtual_chunk_access={
-                PYTEST_TMP_DIRECTORY_URL_PREFIX: (
-                    icechunk.credentials.LocalFileSystemAccess
-                )
-            },
+            authorize_virtual_chunk_access={PYTEST_TMP_DIRECTORY_URL_PREFIX: None},
         )
         session = repo.writable_session("main")
         manifest_store.to_virtual_dataset().vz.to_icechunk(session.store)
