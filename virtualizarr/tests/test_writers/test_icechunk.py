@@ -1,3 +1,4 @@
+import dataclasses
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,7 +14,10 @@ import zarr
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import LocalStore
 from zarr.codecs import BytesCodec
+from zarr.core.buffer import default_buffer_prototype
+from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding
 from zarr.core.metadata import ArrayV3Metadata
+from zarr.core.sync import sync
 from zarr.dtype import parse_data_type
 from zarr.errors import ContainsGroupError
 
@@ -243,6 +247,63 @@ def test_mode_a_raises_when_an_existing_array_has_different_dimension_names(
 
     with pytest.raises(ValueError, match="with different dimension_names\\."):
         vds.rename({"x": "t"}).vz.to_icechunk(icechunk_filestore, mode="a")
+
+
+def test_mode_a_rewrites_scalar_array(
+    icechunk_filestore: "IcechunkStore", array_v3_metadata
+):
+    manifest = ChunkManifest(
+        {"0": {"path": "file:///foo.nc", "offset": 0, "length": 4}}
+    )
+    metadata = array_v3_metadata(shape=(), chunks=())
+    scalar = ManifestArray(chunkmanifest=manifest, metadata=metadata)
+    vds = xr.Dataset({"foo": ((), scalar)})
+
+    vds.vz.to_icechunk(icechunk_filestore, validate_containers=False)
+    vds.vz.to_icechunk(icechunk_filestore, mode="a", validate_containers=False)
+
+    assert zarr.open_array(icechunk_filestore, path="foo").shape == ()
+
+
+@pytest.fixture
+def zarr_source_vds(tmp_path: Path, local_registry) -> xr.Dataset:
+    filepath = str(tmp_path / "source.zarr")
+    xr.Dataset({"foo": ("x", np.arange(4))}).to_zarr(
+        filepath, encoding={"foo": {"chunks": (2,)}}, zarr_format=3, consolidated=False
+    )
+    return open_virtual_dataset(
+        url=f"file://{filepath}", registry=local_registry, parser=ZarrParser()
+    )
+
+
+def test_mode_a_rewrites_same_zarr_source(
+    icechunk_filestore: "IcechunkStore", zarr_source_vds: xr.Dataset
+):
+    zarr_source_vds.vz.to_icechunk(icechunk_filestore)
+    zarr_source_vds.vz.to_icechunk(icechunk_filestore, mode="a")
+
+    with xr.open_zarr(icechunk_filestore, consolidated=False, zarr_format=3) as ds:
+        npt.assert_array_equal(ds["foo"].values, np.arange(4))
+
+
+def test_mode_a_raises_when_an_existing_array_has_dot_chunk_keys(
+    icechunk_filestore: "IcechunkStore", zarr_source_vds: xr.Dataset
+):
+    zarr_source_vds.vz.to_icechunk(icechunk_filestore)
+    stored = zarr.open_array(icechunk_filestore, path="foo").metadata
+    assert isinstance(stored, ArrayV3Metadata)
+    dot_keys = dataclasses.replace(
+        stored, chunk_key_encoding=DefaultChunkKeyEncoding(separator=".")
+    )
+    sync(
+        icechunk_filestore.set(
+            "foo/zarr.json",
+            dot_keys.to_buffer_dict(default_buffer_prototype())["zarr.json"],
+        )
+    )
+
+    with pytest.raises(ValueError, match="with different chunk_key_encoding\\."):
+        zarr_source_vds.vz.to_icechunk(icechunk_filestore, mode="a")
 
 
 def test_set_single_virtual_ref_without_encoding(
@@ -931,6 +992,42 @@ class TestRegion:
                 is_written,
                 ds["foo"] != 0,
             )
+
+    def test_write_region_preserves_existing_group_attrs(
+        self,
+        icechunk_repo: "Repository",
+        combined_synthetic_vds,
+    ):
+        vds, arr, vds_grid, combined_empty_vds = combined_synthetic_vds
+
+        target = combined_empty_vds.assign_attrs(
+            title="target template", target_only="yes"
+        ).assign_coords(
+            lat=(("y", "x"), np.zeros(combined_empty_vds["foo"].shape)),
+            target_only_coord=1.0,
+        )
+        init_session = icechunk_repo.writable_session("main")
+        target.vz.to_icechunk(init_session.store)
+        init_session.commit("init template")
+
+        source = vds_grid[1][1].assign_attrs(title="source", source_only="yes")
+        source = source.assign_coords(lat=(("y", "x"), np.ones(arr.shape)))
+        write_session = icechunk_repo.writable_session("main")
+        source.vz.to_icechunk(write_session.store, region="auto")
+        write_session.commit("write region")
+
+        with xr.open_zarr(
+            icechunk_repo.readonly_session("main").store,
+            consolidated=False,
+            zarr_format=3,
+        ) as ds:
+            assert ds.attrs == {"title": "target template", "target_only": "yes"}
+            # the source doesn't have this coordinate, but it must stay a coordinate
+            assert set(ds.coords) == {"y", "x", "lat", "target_only_coord"}
+            np.testing.assert_array_equal(
+                ds["foo"].isel(y=slice(1, 2), x=slice(6, 12)).to_numpy(), arr
+            )
+            assert (ds["foo"].isel(y=slice(0, 1), x=slice(0, 6)) == 0).all()
 
     def test_write_region_explicit_auto(
         self,

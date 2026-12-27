@@ -8,9 +8,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
 
+import xarray as xr
 from obspec_utils.registry import ObjectStoreRegistry
 from obstore.store import LocalStore, ObjectStore, from_url
 
+from virtualizarr.manifests import ManifestStore
 from virtualizarr.parsers import HDFParser
 
 # Find location of pytest temporary data in what should be a cross-platform way. This should be the same as what pytest actually does - see https://docs.pytest.org/en/stable/how-to/tmp_path.html#temporary-directory-location-and-retention
@@ -27,8 +29,8 @@ def open_hdf5(path: str | Path, mode: str = "r") -> Iterator:
     keep the file alive afterwards. That matters when a test then raises (e.g.
     ``pytest.xfail``): the traceback keeps the test's frame alive in a reference
     cycle, and h5py objects left for the cyclic garbage collector can be freed on
-    a thread that deadlocks against h5py's global lock (e.g. zarr's IO thread
-    during kerchunk's ``SingleHdf5ToZarr.translate``). Child objects such as
+    a thread that deadlocks against h5py's global lock (e.g. zarr's IO thread,
+    when zarr is called from inside an h5py callback). Child objects such as
     datasets are not proxied, so read what you need inside the block instead of
     binding them to names.
     """
@@ -67,3 +69,7 @@ def manifest_store_from_hdf_url(url, group: str | None = None):
     registry.register(url, obstore_local(url=url))
     parser = HDFParser(group=group)
     return parser(url=url, registry=registry)
+
+
+def open_manifest_store(manifest_store: ManifestStore, **kwargs) -> xr.Dataset:
+    return xr.open_zarr(manifest_store, zarr_format=3, consolidated=False, **kwargs)

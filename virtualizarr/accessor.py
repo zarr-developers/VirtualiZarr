@@ -16,7 +16,10 @@ import xarray as xr
 
 from virtualizarr.manifests import ManifestArray
 from virtualizarr.types.kerchunk import KerchunkStoreRefs
-from virtualizarr.writers.kerchunk import dataset_to_kerchunk_refs
+from virtualizarr.writers.kerchunk import (
+    dataset_to_kerchunk_refs,
+    kerchunk_refs_to_parquet,
+)
 
 if TYPE_CHECKING:
     from icechunk import IcechunkStore  # type: ignore[import-not-found]
@@ -124,6 +127,8 @@ class _VirtualiZarrDatasetAccessor:
             slices, indicating the region of existing zarr array(s) in which to write
             this dataset's data.
 
+            The existing group's attributes are kept, and this dataset's attributes are ignored.
+
             See ``xarray.Dataset.to_zarr`` documentation for details.
         validate_containers
             If ``True``, raise if any virtual chunks have a refer to locations that don't
@@ -156,8 +161,8 @@ class _VirtualiZarrDatasetAccessor:
     @overload
     def to_kerchunk(
         self,
-        filepath: None,
-        format: Literal["dict"],
+        filepath: None = None,
+        format: Literal["dict"] = "dict",
         *,
         zarr_format: Literal[2, 3] = 2,
     ) -> KerchunkStoreRefs: ...
@@ -204,9 +209,8 @@ class _VirtualiZarrDatasetAccessor:
             Number of references to store in each reference file (default 100,000). Bigger values
             mean fewer read requests but larger memory footprint. Only available when `format` is 'parquet'.
         categorical_threshold
-            Encode urls as pandas.Categorical to reduce memory footprint if the ratio
-            of the number of unique urls to total number of refs for each variable
-            is greater than or equal to this number (default 10). Only available when `format` is 'parquet'.
+            Store each url in a reference file only once if there are more than this many references
+            for each unique url (default 10). Only available when `format` is 'parquet'.
         zarr_format
             The Zarr format of the metadata in the references (default 2). Format 2 writes
             `.zgroup`, `.zarray` and `.zattrs` keys. Format 3 writes `zarr.json` keys and chunk
@@ -237,16 +241,12 @@ class _VirtualiZarrDatasetAccessor:
 
             return None
         elif format == "parquet":
-            from kerchunk.df import refs_to_dataframe
+            if filepath is None:
+                raise ValueError("Filepath must be provided when format is 'parquet'")
 
-            if isinstance(filepath, Path):
-                url = str(filepath)
-            elif isinstance(filepath, str):
-                url = filepath
-
-            refs_to_dataframe(
+            kerchunk_refs_to_parquet(
                 refs,
-                url=url,
+                url=str(filepath),
                 record_size=record_size,
                 categorical_threshold=categorical_threshold,
             )

@@ -8,6 +8,7 @@ import numpy as np
 import obstore
 import zarr
 from obspec_utils.registry import ObjectStoreRegistry
+from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding, V2ChunkKeyEncoding
 from zarr.core.metadata import ArrayV3Metadata
 from zarr.storage import ObjectStore
 
@@ -20,14 +21,14 @@ from virtualizarr.manifests import (
 from virtualizarr.manifests.manifest import (
     validate_and_normalize_path_to_uri,
 )
-from virtualizarr.manifests.utils import ChunkKeySeparator
 from virtualizarr.parsers.utils import construct_manifest_group_tree
 from virtualizarr.parsers.zarr.common import (
+    METADATA_KEY_NAMES,
     ObstoreStore,
     RegularChunkGridMetadata,
-    ZarrFormat,
     _run_async,
     chunk_entries_to_manifest,
+    chunks_prefix,
     join_url,
     parse_array_layout,
 )
@@ -154,9 +155,7 @@ async def construct_manifest_array(
     zarr_array: zarr.AsyncArray[Any], path: str
 ) -> ManifestArray:
     """Construct a ManifestArray from a zarr array."""
-    array_v3_metadata, on_disk_zarr_format, on_disk_separator, _ = parse_array_layout(
-        zarr_array
-    )
+    array_v3_metadata, on_disk_encoding, _ = parse_array_layout(zarr_array)
 
     obs_store = cast(ObjectStore, zarr_array.store).store
     chunk_manifest = await build_chunk_manifest(
@@ -164,8 +163,7 @@ async def construct_manifest_array(
         array_path=zarr_array.path,
         store_base_uri=path,
         metadata=array_v3_metadata,
-        on_disk_zarr_format=on_disk_zarr_format,
-        on_disk_separator=on_disk_separator,
+        on_disk_encoding=on_disk_encoding,
     )
 
     return ManifestArray(metadata=array_v3_metadata, chunkmanifest=chunk_manifest)
@@ -176,8 +174,7 @@ async def build_chunk_manifest(
     array_path: str,
     store_base_uri: str,
     metadata: ArrayV3Metadata,
-    on_disk_zarr_format: ZarrFormat,
-    on_disk_separator: ChunkKeySeparator,
+    on_disk_encoding: DefaultChunkKeyEncoding | V2ChunkKeyEncoding,
 ) -> ChunkManifest:
     """Build a ChunkManifest from chunk coordinate mappings.
 
@@ -191,11 +188,9 @@ async def build_chunk_manifest(
         The base URI of the store (e.g. "s3://bucket/store.zarr").
     metadata
         V3 metadata for the array.
-    on_disk_zarr_format
-        The actual on-disk zarr format version (may differ from ``metadata.zarr_format``
-        which is always 3 after conversion).
-    on_disk_separator
-        The chunk key separator used on disk (e.g. ``"."`` or ``"/"``).
+    on_disk_encoding
+        The chunk key encoding the array uses on disk (may differ from
+        ``metadata.chunk_key_encoding``, which is always normalized).
 
     Notes
     -----
@@ -215,7 +210,7 @@ async def build_chunk_manifest(
     # Handle scalar arrays
     if metadata.shape == ():
         # Can only contain a single chunk, so just GET that instead of LISTing a whole directory unnecessarily
-        scalar_key = on_disk_zarr_format.scalar_chunk_key_name
+        scalar_key = on_disk_encoding.encode_chunk_key(())
         store_key = join_url(array_path, scalar_key)
 
         try:
@@ -246,9 +241,8 @@ async def build_chunk_manifest(
         obs_store,
         store_base_uri,
         join_url(array_path, ""),
-        join_url(array_path, on_disk_zarr_format.chunks_prefix(on_disk_separator)),
-        on_disk_zarr_format,
-        on_disk_separator,
+        join_url(array_path, chunks_prefix(on_disk_encoding)),
+        on_disk_encoding.separator,
         len(metadata.shape),
     )
 
@@ -257,7 +251,7 @@ async def build_chunk_manifest(
         full_paths,
         np.zeros(len(stripped_keys), dtype=np.uint64),
         all_lengths,
-        separator=on_disk_separator,
+        separator=on_disk_encoding.separator,
         chunk_grid_shape=chunk_grid_shape,
     )
 
@@ -267,7 +261,6 @@ async def build_1d_chunk_mapping(
     store_base_uri: str,
     list_prefix: str,
     array_chunks_prefix: str,
-    zarr_format: ZarrFormat,
     chunk_key_separator: str,
     ndim: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -290,8 +283,6 @@ async def build_1d_chunk_mapping(
     array_chunks_prefix
         Store-relative prefix that every chunk key starts with, and which is stripped to
         get the chunk's coordinates (e.g. "air/c/", "air/c.", or "air/").
-    zarr_format
-        The zarr format version.
     chunk_key_separator
         The chunk key separator used on disk (e.g. ``"."`` or ``"/"``).
     ndim
@@ -314,7 +305,7 @@ async def build_1d_chunk_mapping(
 
         # filter out metadata and directory keys, leaving only valid chunk keys
         is_metadata = np.zeros(len(paths_np), dtype=bool)
-        for suffix in zarr_format.metadata_key_names:
+        for suffix in METADATA_KEY_NAMES:
             is_metadata |= np.strings.endswith(paths_np, suffix)
         is_directory = np.strings.endswith(paths_np, "/")
 

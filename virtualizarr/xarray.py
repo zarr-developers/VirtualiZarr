@@ -358,7 +358,9 @@ def open_virtual_mfdataset(
         # This creates a flat list which is easier to iterate over, whilst
         # encoding the originally-supplied structure as "ids".
         # The "ids" are not used at all if combine='by_coords`.
-        combined_ids_paths = _infer_concat_order_from_positions(paths)
+        combined_ids_paths: dict[tuple[int, ...], str] = (
+            _infer_concat_order_from_positions(paths)
+        )
         ids, paths1d = (
             list(combined_ids_paths.keys()),
             list(combined_ids_paths.values()),
@@ -484,13 +486,18 @@ def construct_virtual_dataset(
 
     fully_virtual_ds = manifestgroup.to_virtual_dataset()
 
+    # opening the loadable version decodes dimension coordinates, to build indexes
+    if loadable_variables == []:
+        return fully_virtual_ds
+
     with xr.open_zarr(
         manifest_store,
         group=group,
         consolidated=False,
         zarr_format=3,
         chunks=None,
-        decode_times=decode_times,
+        # None means "use xarray's default", but open_zarr's type hints don't allow it
+        decode_times=True if decode_times is None else decode_times,
     ) as loadable_ds:
         return replace_virtual_with_loadable_vars(
             fully_virtual_ds, loadable_ds, loadable_variables
@@ -512,6 +519,12 @@ def construct_virtual_datatree(
     if isinstance(node, ManifestArray):
         node = ManifestGroup(arrays={group: node}, attributes={})
 
+    fully_virtual_datatree = node.to_virtual_datatree()
+
+    # opening the loadable version decodes dimension coordinates, to build indexes
+    if loadable_variables == []:
+        return fully_virtual_datatree
+
     fully_loadable_datatree = xr.open_datatree(
         manifest_store,  # type: ignore[arg-type]
         group=group,
@@ -527,7 +540,7 @@ def construct_virtual_datatree(
             fully_loadable_datatree[name].to_dataset(),
             loadable_variables,
         )
-        for name, virtual_node in node.to_virtual_datatree().subtree_with_keys
+        for name, virtual_node in fully_virtual_datatree.subtree_with_keys
     }
 
     return xr.DataTree.from_dict(partially_loaded_datasets)

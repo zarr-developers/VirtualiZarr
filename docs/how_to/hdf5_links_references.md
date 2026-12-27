@@ -15,7 +15,7 @@ By default, [`HDFParser`][virtualizarr.parsers.HDFParser] doesn't record any of 
 
 - A dataset of object references raises `NotImplementedError`.
 - An attribute that holds an object reference can't be written to JSON.
-- A soft link or a second hard link is followed and its target copied, so it becomes a separate copy of the array or group, with nothing to say it was a link.
+- A soft link or a second hard link is followed and its target copied, so it becomes a separate copy of the array or group, with nothing to say it was a link. Parsing fails if links to groups would lead to more than 10,000 copies of what is in them, or to a group being copied into itself.
 - An external link can't be followed, because the parser reads only the one file, so parsing fails.
 
 Pass `links_and_references=True` to record these connections instead. They are written in the attributes of the Zarr hierarchy, following two conventions:

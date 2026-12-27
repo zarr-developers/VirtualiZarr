@@ -162,10 +162,14 @@ See [The object store registry](../explanation/registry.md) for why this is need
 
     from pathlib import Path
 
-    file_path = str(Path.cwd() / "data.nc")
-    url = file_path
+    directory = Path.cwd()
+    bucket = f"file://{directory}"
+    path = "data.nc"
+    url = f"{bucket}/{path}"
 
-    registry = ObjectStoreRegistry({"file:///": LocalStore()})
+    # limit the store to this directory, rather than the whole disk
+    store = LocalStore(prefix=directory)
+    registry = ObjectStoreRegistry({bucket: store})
 
     ```
 
@@ -524,13 +528,13 @@ This is equivalent to kerchunk's concept of "inlining", but done on a per-array 
     Currently you can only serialize in-memory variables to kerchunk references if they do not have any encoding.
 
 When you have many chunks, the reference file can get large enough to be unwieldy as JSON.
-In that case the references can be instead stored as parquet, which again this uses kerchunk internally.
+In that case the references can instead be stored as parquet.
 
 ```python
 combined_vds.vz.to_kerchunk('output/combined.parquet', format='parquet')
 ```
 
-And again we can read these references using the "kerchunk" backend
+And again we can read these references using the "kerchunk" backend, which needs `fastparquet` for this.
 
 ```python
 combined_ds = xr.open_dataset('output/combined.parquet', engine="kerchunk")
