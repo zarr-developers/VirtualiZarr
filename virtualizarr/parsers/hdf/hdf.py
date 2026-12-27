@@ -104,6 +104,32 @@ def _get_fill_value(dataset: H5Dataset):
         return raw
 
 
+def _normalise_vector_fill_value(attrs: dict) -> None:
+    """Move a vector `_FillValue` to `missing_value`.
+
+    CF requires `_FillValue` to be a scalar, while `missing_value` may hold a
+    vector, so files such as the NASA VIIRS land products, which write a range
+    of fill codes to `_FillValue`, cannot keep it there. Moving the values
+    keeps them masked on read instead of failing to encode the attribute.
+    """
+    fill_value = attrs.get("_FillValue")
+    if not isinstance(fill_value, (list, tuple)):
+        return
+    missing_value = attrs.get("missing_value")
+    if missing_value is None:
+        attrs["missing_value"] = list(fill_value)
+    else:
+        existing = (
+            list(missing_value)
+            if isinstance(missing_value, (list, tuple))
+            else [missing_value]
+        )
+        attrs["missing_value"] = existing + [
+            value for value in fill_value if value not in existing
+        ]
+    del attrs["_FillValue"]
+
+
 def _check_h5py_type(dtype: np.dtype, name: str) -> None:
     """
     Raise a ValueError for a compound type that h5py doesn't read correctly.
@@ -210,6 +236,7 @@ def _construct_manifest_array(
     # else:
     # dtype = dataset.dtype
 
+    _normalise_vector_fill_value(attrs)
     if "_FillValue" in attrs and dtype.kind not in ("S", "U", "O", "T"):
         encoded_cf_fill_value = encode_cf_fill_value(attrs["_FillValue"], dtype)
         attrs["_FillValue"] = encoded_cf_fill_value
@@ -530,6 +557,12 @@ class HDFParser:
         ``get_ranges`` and the reader is a
         [BlockStoreReader][obspec_utils.readers.BlockStoreReader] or
         [BufferedStoreReader][obspec_utils.readers.BufferedStoreReader].
+
+    Notes
+    -----
+    A ``_FillValue`` attribute that holds several values, which CF does not allow,
+    is written as ``missing_value``, which may hold a vector, so the values are
+    still masked on read.
     """
 
     def __init__(

@@ -8,6 +8,14 @@
 
 ### Bug fixes
 
+- A dataset whose `_FillValue` attribute holds a vector, as the NASA VIIRS land products
+  write, is virtualized with those values in `missing_value` instead. CF requires
+  `_FillValue` to be a scalar, and the parse previously failed to encode the attribute;
+  xarray masks the same values from `missing_value` on read.
+  Closes [#1165](https://github.com/zarr-developers/VirtualiZarr/issues/1165),
+  fixed in [#1170](https://github.com/zarr-developers/VirtualiZarr/pull/1170).
+  By [rise11hx-cmyk](https://github.com/rise11hx-cmyk).
+
 ### Documentation
 
 ### Internal changes
