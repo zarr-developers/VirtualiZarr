@@ -308,15 +308,11 @@ def test_transform_byte_range_with_numpy_integers(
         (SuffixByteRequest(suffix=150), 1000, 1100),
     ],
 )
-def test_transform_byte_range_clamps_to_chunk(
-    byte_range, expected_start, expected_end
-):
+def test_transform_byte_range_clamps_to_chunk(byte_range, expected_start, expected_end):
     result = _transform_byte_range(
         byte_range, chunk_start=1000, chunk_end_exclusive=1100
     )
-    assert result == RangeByteRequest(
-        start=expected_start, end=expected_end
-    )
+    assert result == RangeByteRequest(start=expected_start, end=expected_end)
 
 
 @pytest.mark.parametrize(
@@ -329,9 +325,7 @@ def test_transform_byte_range_clamps_to_chunk(
 )
 def test_transform_byte_range_raises_past_chunk(byte_range):
     with pytest.raises(ValueError, match="Chunk is 100 bytes long"):
-        _transform_byte_range(
-            byte_range, chunk_start=1000, chunk_end_exclusive=1100
-        )
+        _transform_byte_range(byte_range, chunk_start=1000, chunk_end_exclusive=1100)
 
 
 @requires_obstore

@@ -456,7 +456,7 @@ def _transform_byte_range(
             )
         byte_range = RangeByteRequest(
             chunk_start + byte_range.start,
-            chunk_start + min(byte_range.end, chunk_length)
+            chunk_start + min(byte_range.end, chunk_length),
         )
     elif isinstance(byte_range, OffsetByteRequest):
         if byte_range.offset > chunk_length:
@@ -470,7 +470,7 @@ def _transform_byte_range(
     elif isinstance(byte_range, SuffixByteRequest):
         byte_range = RangeByteRequest(
             max(chunk_start, chunk_end_exclusive - byte_range.suffix),
-            chunk_end_exclusive
+            chunk_end_exclusive,
         )  # type: ignore[arg-type]
     else:
         raise ValueError(f"Unexpected byte_range, got {byte_range}")
