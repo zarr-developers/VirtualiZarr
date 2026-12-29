@@ -8,7 +8,7 @@
 
 ### Bug fixes
 
-- `ManifestStore` partial reads are now clamped to the chunk, instead of returning bytes from the neighbouring data when a byte range or suffix request extends past the end of the chunk. By [Stephen D](https://github.com/lastejhenpames).
+- `ManifestStore` partial reads are now clamped to the chunk, instead of returning bytes from the neighbouring data when a byte range or suffix request extends past the end of the chunk. ([PR #1222](https://github.com/zarr-developers/VirtualiZarr/pull/1222)) By [Stephen D](https://github.com/lastejhenpames).
 
 ### Documentation
 
