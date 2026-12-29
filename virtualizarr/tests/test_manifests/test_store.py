@@ -297,6 +297,43 @@ def test_transform_byte_range_with_numpy_integers(
     assert not isinstance(result.end, float)
 
 
+@pytest.mark.parametrize(
+    "byte_range, expected_start, expected_end",
+    [
+        (RangeByteRequest(start=90, end=150), 1090, 1100),
+        (RangeByteRequest(start=0, end=1000), 1000, 1100),
+        (RangeByteRequest(start=100, end=150), 1100, 1100),
+        (OffsetByteRequest(offset=90), 1090, 1100),
+        (OffsetByteRequest(offset=100), 1100, 1100),
+        (SuffixByteRequest(suffix=150), 1000, 1100),
+    ],
+)
+def test_transform_byte_range_clamps_to_chunk(
+    byte_range, expected_start, expected_end
+):
+    result = _transform_byte_range(
+        byte_range, chunk_start=1000, chunk_end_exclusive=1100
+    )
+    assert result == RangeByteRequest(
+        start=expected_start, end=expected_end
+    )
+
+
+@pytest.mark.parametrize(
+    "byte_range",
+    [
+        RangeByteRequest(start=101, end=150),
+        RangeByteRequest(start=150, end=200),
+        OffsetByteRequest(offset=101),
+    ],
+)
+def test_transform_byte_range_raises_past_chunk(byte_range):
+    with pytest.raises(ValueError, match="Chunk is 100 bytes long"):
+        _transform_byte_range(
+            byte_range, chunk_start=1000, chunk_end_exclusive=1100
+        )
+
+
 @requires_obstore
 class TestManifestStore:
     def test_manifest_store_properties(self, local_store):
