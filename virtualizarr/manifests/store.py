@@ -445,24 +445,32 @@ def _transform_byte_range(
     # Manifests store offsets as uint64, and numpy turns uint64 + int64 into a float
     chunk_start = int(chunk_start)
     chunk_end_exclusive = int(chunk_end_exclusive)
+    chunk_length = chunk_end_exclusive - chunk_start
 
     if byte_range is None:
         byte_range = RangeByteRequest(chunk_start, chunk_end_exclusive)
     elif isinstance(byte_range, RangeByteRequest):
-        if byte_range.end > chunk_end_exclusive:
+        if byte_range.start > chunk_length:
             raise ValueError(
-                f"Chunk ends before byte {chunk_end_exclusive} but request end was {byte_range.end}"
+                f"Chunk is {chunk_length} bytes long but request start was {byte_range.start}"
             )
         byte_range = RangeByteRequest(
-            chunk_start + byte_range.start, chunk_start + byte_range.end
+            chunk_start + byte_range.start,
+            chunk_start + min(byte_range.end, chunk_length)
         )
     elif isinstance(byte_range, OffsetByteRequest):
+        if byte_range.offset > chunk_length:
+            raise ValueError(
+                f"Chunk is {chunk_length} bytes long but request offset was "
+                f"{byte_range.offset}"
+            )
         byte_range = RangeByteRequest(
             chunk_start + byte_range.offset, chunk_end_exclusive
         )  # type: ignore[arg-type]
     elif isinstance(byte_range, SuffixByteRequest):
         byte_range = RangeByteRequest(
-            chunk_end_exclusive - byte_range.suffix, chunk_end_exclusive
+            max(chunk_start, chunk_end_exclusive - byte_range.suffix),
+            chunk_end_exclusive
         )  # type: ignore[arg-type]
     else:
         raise ValueError(f"Unexpected byte_range, got {byte_range}")
