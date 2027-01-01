@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import math
 import posixpath
+import warnings
 from pathlib import Path, PurePosixPath
 from typing import (
     TYPE_CHECKING,
@@ -494,7 +495,7 @@ class HDFParser:
     ----------
     group
         Name of the group within the HDF5 file to virtualize.
-    drop_variables
+    skip_variables
         Variables in the file that will be ignored when creating the ManifestStore
         (default: `None`, do not ignore any variables).
     reader_factory
@@ -530,18 +531,34 @@ class HDFParser:
         ``get_ranges`` and the reader is a
         [BlockStoreReader][obspec_utils.readers.BlockStoreReader] or
         [BufferedStoreReader][obspec_utils.readers.BufferedStoreReader].
+    drop_variables
+        Deprecated name of ``skip_variables``.
     """
 
     def __init__(
         self,
         group: str | None = None,
-        drop_variables: Iterable[str] | None = None,
+        skip_variables: Iterable[str] | None = None,
         reader_factory: ReaderFactory = BlockStoreReader,
         links_and_references: bool = False,
         read_ahead: bool = False,
+        drop_variables: Iterable[str] | None = None,
     ):
+        if drop_variables is not None:
+            if skip_variables is not None:
+                raise TypeError(
+                    "Pass only skip_variables: drop_variables is its deprecated name"
+                )
+            warnings.warn(
+                "HDFParser's `drop_variables` argument has been renamed to "
+                "`skip_variables`, to match the other parsers. Please use "
+                "`skip_variables`.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            skip_variables = drop_variables
         self.group = group
-        self.drop_variables = drop_variables
+        self.skip_variables = skip_variables
         self.reader_factory = reader_factory
         self.links_and_references = links_and_references
         self.read_ahead = read_ahead
@@ -577,7 +594,7 @@ class HDFParser:
             filepath=url,
             reader=reader,
             group=self.group,
-            drop_variables=self.drop_variables,
+            drop_variables=self.skip_variables,
             links_and_references=self.links_and_references,
         )
         # Convert to a manifest store

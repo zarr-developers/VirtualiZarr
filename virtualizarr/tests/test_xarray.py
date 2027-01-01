@@ -656,7 +656,7 @@ class TestReadRemote:
         registry = ObjectStoreRegistry()
         registry.register(url, store)
         drop_variables = ["listOfCovarianceTerms", "listOfPolarizations"]
-        parser = HDFParser(group=hdf_group, drop_variables=drop_variables)
+        parser = HDFParser(group=hdf_group, skip_variables=drop_variables)
         manifest_store = parser(url=url, registry=registry)
         with (
             xr.open_dataset(
