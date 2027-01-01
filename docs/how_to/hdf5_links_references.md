@@ -70,7 +70,7 @@ url = f"file://{directory}/file.h5"
 registry = ObjectStoreRegistry({url: LocalStore(prefix=directory)})
 
 try:
-    HDFParser(drop_variables=["derived"])(url=url, registry=registry)
+    HDFParser(skip_variables=["derived"])(url=url, registry=registry)
 except NotImplementedError as error:
     print(error)
 ```

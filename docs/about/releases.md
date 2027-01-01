@@ -6,6 +6,11 @@
 
 ### Breaking changes
 
+- `HDFParser`'s `drop_variables` argument has been renamed to `skip_variables`, to match the other parsers. The old name
+  still works, but emits a `DeprecationWarning`. The parser's `drop_variables` attribute is now `skip_variables` too.
+  ([#807](https://github.com/zarr-developers/VirtualiZarr/issues/807)).
+  By [Piyush Kumar](https://github.com/erpiyushkr).
+
 ### Bug fixes
 
 ### Documentation

@@ -478,9 +478,9 @@ class TestLinks:
                 "electrodes": {"ref": {"node": "../electrodes"}}
             }
 
-    def test_drop_variables_applies_to_links(self, links_hdf5_url):
+    def test_skip_variables_applies_to_links(self, links_hdf5_url):
         store = _parse(
-            links_hdf5_url, links_and_references=True, drop_variables=["raw"]
+            links_hdf5_url, links_and_references=True, skip_variables=["raw"]
         )
         links = store._group.metadata.attributes["links_references"]["links"]
         assert "raw" not in links
@@ -890,10 +890,23 @@ class TestManifestGroupFromHDF:
                 z["group"]["nested_group"]["data"][...],
             )
 
-    def test_drop_variables(self, multiple_datasets_hdf5_url, local_registry):
-        parser = HDFParser(drop_variables=["data2"])
+    def test_skip_variables(self, multiple_datasets_hdf5_url, local_registry):
+        parser = HDFParser(skip_variables=["data2"])
         manifest_store = parser(url=multiple_datasets_hdf5_url, registry=local_registry)
         assert "data2" not in manifest_store._group.arrays.keys()
+
+    def test_drop_variables_is_deprecated(
+        self, multiple_datasets_hdf5_url, local_registry
+    ):
+        with pytest.warns(DeprecationWarning, match="skip_variables") as record:
+            parser = HDFParser(drop_variables=["data2"])
+        assert record[0].filename == __file__  # points at the caller
+        manifest_store = parser(url=multiple_datasets_hdf5_url, registry=local_registry)
+        assert "data2" not in manifest_store._group.arrays.keys()
+
+    def test_skip_and_drop_variables_raises(self):
+        with pytest.raises(TypeError, match="only skip_variables"):
+            HDFParser(skip_variables=["data"], drop_variables=["data2"])
 
     def test_dataset_in_group(self, group_hdf5_url):
         manifest_store = manifest_store_from_hdf_url(group_hdf5_url, group="group")
